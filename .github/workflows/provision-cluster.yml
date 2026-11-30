@@ -68,7 +68,8 @@ name: "Provision cluster"
 #   3. Les VRAIS secrets (vm_password, ssh_private_key, ssh_public_key) ont
 #      été saisis à la main dans devver-infra-deployment/<org>/<env> — jamais les
 #      placeholders CHANGE_ME du template.
-# Toujours uniquement create-cluster par ce chemin, jamais delete/add/remove.
+# Le lancement manuel propose aussi configure, argocd et destroy (input
+# action, voir terraform/DEPLOY.md) ; add/remove-worker restent sur push.
 on:
   push:
     # main uniquement : detect compare Vault au contenu de la branche poussée —
@@ -79,12 +80,31 @@ on:
       - "terraform/scripts/**"
       - "ansible/**"
       - ".github/workflows/provision-cluster.yml"
+  # Lancement manuel (Actions > Provision cluster > Run workflow), sur main ou
+  # sur une branche de test. Voir terraform/DEPLOY.md, « Relancer une action à la main ».
+  #   create    : création, ou mise à jour sur place d'un cluster existant
+  #               (Terraform avec garde-fou anti-remplacement, puis Ansible complet)
+  #   configure : Ansible seul (01 à 07), sans Terraform
+  #   argocd    : 06-argocd-bootstrap seul (Application racine, révision git)
+  #   destroy   : suppression complète (VMs, DNS, routes du frontal, Vault) ;
+  #               `confirm` doit être égal à `org`
   workflow_dispatch:
     inputs:
       org:
-        description: "Organisation pour laquelle relancer create-cluster (secrets Vault déjà saisis)"
+        description: "Cluster (<org>-<env>, nom du dossier terraform/clusters/)"
         required: true
         type: string
+      action:
+        description: "Action à lancer"
+        required: true
+        type: choice
+        default: create
+        options: [create, configure, argocd, destroy]
+      confirm:
+        description: "destroy uniquement : retaper le nom du cluster"
+        required: false
+        type: string
+        default: ""
 
 env:
   VAULT_ADDR: ${{ vars.VAULT_ADDR }}
@@ -105,6 +125,8 @@ jobs:
       # fromJson/toJson imbriquée fragile pour construire la matrix du job
       # Ansible aval, qui cible les deux cas avec le même contenu de step.
       orgs_configure: ${{ steps.plan.outputs.orgs_configure }}
+      # full = playbooks 01 à 07 ; argocd = 06 seul (action=argocd)
+      configure_mode: ${{ steps.plan.outputs.configure_mode }}
     steps:
       # fetch-depth: 0 — detect-cluster-change.sh (présélection) compare le
       # commit courant au précédent (git ls-tree / git diff), un checkout
@@ -135,8 +157,11 @@ jobs:
       # échouerait faute de credentials Proxmox/VM dans Vault. État réel
       # (comparaison repo vs Vault), pas un diff de commit — fiable même si
       # plusieurs push s'enchaînent ou qu'un run précédent a échoué.
+      # Pas pour configure / argocd / destroy lancés à la main : ces actions
+      # visent un cluster existant, elles ne doivent rien créer dans Vault.
       - name: Create Vault structure for any new org (placeholders only)
         id: vault_create
+        if: github.event_name != 'workflow_dispatch' || inputs.action == 'create'
         env:
           TF_VAR_vault_role_id: ${{ secrets.VAULT_CI_ROLE_ID }}
           TF_VAR_vault_secret_id: ${{ secrets.VAULT_CI_SECRET_ID }}
@@ -167,20 +192,68 @@ jobs:
         env:
           TF_VAR_vault_role_id: ${{ secrets.VAULT_CI_ROLE_ID }}
           TF_VAR_vault_secret_id: ${{ secrets.VAULT_CI_SECRET_ID }}
+          # Entrées passées par l'environnement, jamais interpolées dans le
+          # script (pas d'injection shell par le nom saisi).
+          IN_ORG: ${{ inputs.org }}
+          IN_ACTION: ${{ inputs.action }}
+          IN_CONFIRM: ${{ inputs.confirm }}
         run: |
           set -euo pipefail
 
           if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            org="${{ inputs.org }}"
+            org="${IN_ORG}"
+            action="${IN_ACTION:-create}"
+            if [[ ! "${org}" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+              echo "::error::Nom de cluster invalide : '${org}'."
+              exit 1
+            fi
             org_json="$(jq -cn --arg org "${org}" '[$org]')"
+            create="[]"; delete="[]"; configure="[]"; mode="full"
 
-            # Les secrets (VM + applicatifs) sont vérifiés par le job
-            # prepare-secrets : create-cluster ne part que s'ils sont prêts.
-            echo "orgs_create=${org_json}" >> "$GITHUB_OUTPUT"
-            echo "orgs_delete=[]" >> "$GITHUB_OUTPUT"
-            echo "orgs_add_worker=[]" >> "$GITHUB_OUTPUT"
-            echo "orgs_remove_worker=[]" >> "$GITHUB_OUTPUT"
-            echo "orgs_configure=${org_json}" >> "$GITHUB_OUTPUT"
+            case "${action}" in
+              create)
+                # Les secrets (VM + applicatifs) sont vérifiés par le job
+                # prepare-secrets : create-cluster ne part que s'ils sont prêts.
+                create="${org_json}"; configure="${org_json}"
+                ;;
+              configure|argocd)
+                inv="terraform/clusters/${org}/ansible-inventory/inventory-${org}.ini"
+                if [[ ! -f "${inv}" ]]; then
+                  echo "::error::${inv} introuvable sur ${GITHUB_REF_NAME} : le cluster n'a jamais été créé depuis cette branche. Lancer action=create."
+                  exit 1
+                fi
+                configure="${org_json}"
+                [[ "${action}" == "argocd" ]] && mode="argocd"
+                ;;
+              destroy)
+                if [[ "${IN_CONFIRM}" != "${org}" ]]; then
+                  echo "::error::Destruction refusée : le champ confirm ('${IN_CONFIRM}') doit être exactement '${org}'."
+                  exit 1
+                fi
+                # Garde-fou : on ne détruit qu'un cluster connu de Vault
+                # (créé par la pipeline), jamais une faute de frappe.
+                if ! bash terraform/scripts/list-vault-orgs.sh | grep -qx "${org}"; then
+                  echo "::error::'${org}' n'est pas connu de Vault : rien à détruire (ou nom erroné)."
+                  exit 1
+                fi
+                delete="${org_json}"
+                echo "::warning::Destruction de '${org}' lancée à la main. Si son dossier est encore sur main, le retirer ensuite (le plan IP en dernier), sinon le prochain push recrée sa structure Vault."
+                ;;
+              *)
+                echo "::error::Action inconnue : '${action}'."
+                exit 1
+                ;;
+            esac
+
+            echo "detect (manuel) : action=${action} org=${org} mode=${mode}" >&2
+            {
+              echo "orgs_create=${create}"
+              echo "orgs_delete=${delete}"
+              echo "orgs_add_worker=[]"
+              echo "orgs_remove_worker=[]"
+              echo "orgs_configure=${configure}"
+              echo "configure_mode=${mode}"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -242,6 +315,7 @@ jobs:
             echo "orgs_add_worker=${orgs_add_worker}"
             echo "orgs_remove_worker=${orgs_remove_worker}"
             echo "orgs_configure=${orgs_configure}"
+            echo "configure_mode=full"
           } >> "$GITHUB_OUTPUT"
 
 
@@ -471,7 +545,7 @@ jobs:
 
   check-ansible-image:
     needs: detect
-    if: needs.detect.outputs.orgs_create != '[]' || needs.detect.outputs.orgs_add_worker != '[]' || needs.detect.outputs.orgs_remove_worker != '[]'
+    if: needs.detect.outputs.orgs_create != '[]' || needs.detect.outputs.orgs_add_worker != '[]' || needs.detect.outputs.orgs_remove_worker != '[]' || needs.detect.outputs.orgs_configure != '[]'
     runs-on: self-hosted
     permissions:
       packages: read
@@ -599,6 +673,16 @@ jobs:
           # fichier d'inventaire. Un symlink recréé à chaque run aligne les
           # deux emplacements sans dupliquer le contenu ni le committer.
           ln -sfn "$(pwd)/group_vars" "../terraform/clusters/${{ matrix.org }}/ansible-inventory/group_vars"
+
+          # action=argocd (lancement manuel) : Application racine seule.
+          if [[ "${{ needs.detect.outputs.configure_mode }}" == "argocd" ]]; then
+            if [[ ! "${{ matrix.org }}" =~ ^[a-z0-9][a-z0-9-]*-(prod|staging|dev)$ ]]; then
+              echo "::error::'${{ matrix.org }}' n'a pas de suffixe d'env : pas d'ArgoCD sur ce cluster."
+              exit 1
+            fi
+            ansible-playbook -i "$INV" -e cluster_org="${{ matrix.org }}" -e ansible_ssh_private_key_file="${KEY_PATH}" playbooks/06-argocd-bootstrap.yml
+            exit 0
+          fi
 
           ansible-playbook -i "$INV" -e cluster_org="${{ matrix.org }}" -e ansible_ssh_private_key_file="${KEY_PATH}" playbooks/01-base.yml
           ansible-playbook -i "$INV" -e cluster_org="${{ matrix.org }}" -e ansible_ssh_private_key_file="${KEY_PATH}" playbooks/02-dependencies.yml
@@ -836,6 +920,12 @@ jobs:
           # n'existe déjà plus à ce commit). Le contenu à restaurer est celui
           # du PARENT de ce commit (~1), le dernier où le dossier existait
           # encore réellement.
+          # Destruction lancée à la main (action=destroy) sur un cluster dont
+          # le dossier est encore présent : on détruit avec le code actuel.
+          if [[ -f "terraform/clusters/${org}/values.auto.tfvars" ]]; then
+            echo "Dossier terraform/clusters/${org}/ présent : destruction avec le code actuel."
+            exit 0
+          fi
           delete_sha="$(git log -1 --format=%H -- "terraform/clusters/${org}/")"
           if [[ -z "${delete_sha}" ]]; then
             echo "Aucun commit trouvé ayant touché terraform/clusters/${org}/ — impossible de retrouver le code à détruire." >&2
