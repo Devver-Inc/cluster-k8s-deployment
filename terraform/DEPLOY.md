@@ -366,9 +366,34 @@ pour relancer :
 > cloud-init, des VMs créées sans clé SSH ne seraient plus jamais corrigées.
 
 - Ou lancer **manuellement** `provision-cluster.yml` en `workflow_dispatch`
-  (**Actions > Provision cluster > Run workflow**, input `org`) — filet de
-  sécurité qui ne fait toujours QUE `create-cluster` pour l'org donnée,
-  jamais delete/add/remove par ce chemin.
+  (**Actions > Provision cluster > Run workflow**, input `org`, action
+  `create`). Voir ci-dessous pour les autres actions.
+
+### Relancer une action à la main
+
+**Actions > Provision cluster > Run workflow**, choisir la branche (`main`
+en usage normal, ou une branche de test), puis :
+
+| `action` | Ce qui tourne | Quand |
+|---|---|---|
+| `create` (défaut) | Terraform (plan, garde-fou : aucune VM supprimée ni recréée, apply), puis Ansible 01 à 07 | Création d'un cluster ; mise à jour sur place d'un cluster existant (RAM, CPU, disque etcd) ; reprise après un échec Terraform |
+| `configure` | Ansible 01 à 07, sans Terraform | Échec pendant Ansible (timeout, noeud lent) ; changement dans `ansible/` à appliquer sur un cluster |
+| `argocd` | `06-argocd-bootstrap` seul | Changer la révision git de l'Application racine (`kubernetes_git_revision`) ou ses paramètres ; réinstaller la racine |
+| `destroy` | `terraform destroy`, routes du frontal, purge Vault | Supprimer un cluster sans passer par un push, ou un cluster créé depuis une branche |
+
+`configure` et `argocd` refusent un cluster dont l'inventaire Ansible n'est
+pas sur la branche choisie : il n'a jamais été créé depuis cette branche.
+
+**`destroy`** : le champ `confirm` doit être exactement le nom du cluster,
+et le cluster doit être connu de Vault, sinon rien n'est lancé. Si le
+dossier existe sur la branche choisie, il sert tel quel ; sinon la pipeline
+le restaure depuis l'historique, comme pour une suppression par push. Si le
+dossier est encore sur `main` après la destruction, le retirer ensuite
+(son index du plan IP en dernier) : sinon le prochain push qui touche
+`terraform/clusters/**` recrée sa structure Vault, avec des valeurs à
+remplacer, mais sans VM.
+
+La destruction **au push** (dossier retiré de `main`) reste en place.
 
 **Supprimer un cluster** — supprimer `terraform/clusters/<org>/` soi-même
 (`git rm -r terraform/clusters/<org>/`) et pousser sur `main` :
