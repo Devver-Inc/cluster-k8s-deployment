@@ -223,10 +223,22 @@
                           revision: "{{ cl.kubernetes_git_revision | default('main') }}"
                       gitGateway:
                         publicKey: "{{ _git_gateway_vault.secret.upstreamPublicKey }}"
+                # Applications annotées devver.app/image-updater=true (repo
+                # kubernetes, root.appMeta) : leurs helm.parameters sont écrits
+                # par Argo CD Image Updater (digest de l'image suivie). La racine
+                # les ignore (pas de selfHeal qui les efface) et les garde quand
+                # elle remplace l'Application (Replace=true, #43).
+                ignoreDifferences:
+                  - group: argoproj.io
+                    kind: Application
+                    jqPathExpressions:
+                      - 'select(.metadata.annotations["devver.app/image-updater"] == "true") | .spec.source.helm.parameters'
                 syncPolicy:
                   automated:
                     prune: true
                     selfHeal: true
+                  syncOptions:
+                    - RespectIgnoreDifferences=true
                   retry:
                     limit: 10
                     backoff:
