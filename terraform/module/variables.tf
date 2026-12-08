@@ -84,7 +84,7 @@ variable "datastore_id" {
 variable "template_name" {
   description = "Nom du template VM Proxmox à cloner"
   type        = string
-  default     = "rocky9-cloud-template"
+  default     = "tpl-rocky10-cloudinit"
 }
 
 variable "master_cpu_cores" {

@@ -97,7 +97,9 @@ resource "proxmox_virtual_environment_vm" "mixed" {
   #   publique) ou changée ensuite dans Vault ne doit pas toucher une VM
   #   existante. Pour appliquer une nouvelle clé : recréer la VM.
   lifecycle {
-    ignore_changes = [tags, initialization[0].user_account]
+    # clone : ne sert qu'à la création. Le template peut changer ou disparaître
+    # (rocky9-cloud-template supprimé en 2026-12) sans toucher aux VM existantes.
+    ignore_changes = [tags, initialization[0].user_account, clone]
 
     precondition {
       condition     = var.control_plane_schedulable || var.additional_workers_count > 0
@@ -192,6 +194,8 @@ resource "proxmox_virtual_environment_vm" "worker_only" {
   #   publique) ou changée ensuite dans Vault ne doit pas toucher une VM
   #   existante. Pour appliquer une nouvelle clé : recréer la VM.
   lifecycle {
-    ignore_changes = [tags, initialization[0].user_account]
+    # clone : ne sert qu'à la création. Le template peut changer ou disparaître
+    # (rocky9-cloud-template supprimé en 2026-12) sans toucher aux VM existantes.
+    ignore_changes = [tags, initialization[0].user_account, clone]
   }
 }

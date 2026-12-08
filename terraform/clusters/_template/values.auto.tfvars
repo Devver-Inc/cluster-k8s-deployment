@@ -45,7 +45,7 @@ proxmox_node = "pve-01"
 datastore_id           = "SSD-PVE-DATA"
 etcd_disk_size         = 10
 etcd_disk_datastore_id = "M2-PVE-DATA"
-template_name          = "rocky9-cloud-template"
+template_name          = "tpl-rocky10-cloudinit"
 
 # Ressources personnalisables indépendamment par org/environnement (valeurs par
 # défaut dans module/variables.tf si omises ici).
