@@ -9,13 +9,10 @@
 # utilisé par la CI (scripts/list-orgs.sh), les noms de VM, devver-infra-deployment/<org>-<env>
 # et la structure Vault Kubernetes (terraform/vault/k8s-secrets.tf).
 
-org = "devver"
-env = "dev" # prod | staging | dev
-# MIGRATION EN COURS (DEPLOY.md, « Passer un cluster de 3 control planes à 1 ») :
-# étape 2/5, workers ajoutés, control planes inchangés. Cible : node_count = 1,
-# control_plane_schedulable = false, master 2/4096, etcd_disk_size = 10.
-node_count                = 3
-control_plane_schedulable = true
+org                       = "devver"
+env                       = "dev" # prod | staging | dev
+node_count                = 1     # control planes : 1 ou 3 (2 interdit, quorum etcd)
+control_plane_schedulable = false
 additional_workers_count  = 2 # workers (applications), IP à partir de .103
 tags                      = ["devver", "dev"]
 
@@ -44,15 +41,15 @@ proxmox_node = "pve-01"
 #   - etcd (scsi1, 10 Go) : M2-PVE-DATA, le disque le plus rapide en fsync ;
 #   - système du control plane, workers, cloud-init : SSD-PVE-DATA.
 datastore_id           = "SSD-PVE-DATA"
-etcd_disk_size         = 0
+etcd_disk_size         = 10
 etcd_disk_datastore_id = "M2-PVE-DATA"
 template_name          = "tpl-rocky10-cloudinit"
 
 # Ressources personnalisables indépendamment par org/environnement (valeurs par
 # défaut dans module/variables.tf si omises ici) :
 # Control plane réservé au système (control_plane_schedulable = false) : petit.
-master_cpu_cores = 4
-master_memory    = 6144
+master_cpu_cores = 2
+master_memory    = 4096
 master_disk_size = 40
 
 worker_cpu_cores = 4
