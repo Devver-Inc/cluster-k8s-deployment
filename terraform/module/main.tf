@@ -98,6 +98,11 @@ resource "proxmox_virtual_environment_vm" "mixed" {
   #   existante. Pour appliquer une nouvelle clé : recréer la VM.
   lifecycle {
     ignore_changes = [tags, initialization[0].user_account]
+
+    precondition {
+      condition     = var.control_plane_schedulable || var.additional_workers_count > 0
+      error_message = "Control plane réservé (control_plane_schedulable = false) : il faut au moins un worker (additional_workers_count >= 1), sinon aucune application ne peut tourner."
+    }
   }
 }
 
@@ -132,12 +137,15 @@ resource "proxmox_virtual_environment_vm" "worker_only" {
     iothread     = true
   }
 
-  disk {
-    datastore_id = var.datastore_id
-    interface    = "scsi1"
-    size         = var.worker_extra_disk_size
-    discard      = "on"
-    iothread     = true
+  dynamic "disk" {
+    for_each = var.worker_extra_disk_size > 0 ? [1] : []
+    content {
+      datastore_id = var.datastore_id
+      interface    = "scsi1"
+      size         = var.worker_extra_disk_size
+      discard      = "on"
+      iothread     = true
+    }
   }
 
   network_device {

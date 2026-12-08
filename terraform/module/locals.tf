@@ -8,11 +8,16 @@ locals {
   subnet_start = var.network_range_start + local.subnet_index * var.subnet_size
   subnet_end   = local.subnet_start + var.subnet_size - 1
 
+  # Les 3 premières IP de la sous-plage sont réservées aux control planes
+  # (1 aujourd'hui, 3 possibles plus tard) : les workers commencent toujours à
+  # la 4e. Une IP (donc un VMID) de worker ne dépend pas de node_count, et
+  # passer de 3 control planes à 1 ne déplace aucun worker.
+  control_plane_slots = 3
   mixed_indices       = range(var.node_count)
-  worker_only_indices = range(var.node_count, var.node_count + var.additional_workers_count)
+  worker_only_indices = range(local.control_plane_slots, local.control_plane_slots + var.additional_workers_count)
   total_nodes         = var.node_count + var.additional_workers_count
 
-  ip_for_index = { for idx in range(local.total_nodes) :
+  ip_for_index = { for idx in concat(local.mixed_indices, local.worker_only_indices) :
     idx => "${var.network_base}.${local.subnet_start + idx}"
   }
 
@@ -39,13 +44,13 @@ locals {
 
   # IP MetalLB = dernière IP de la sous-plage dérivée (jamais assignée à un noeud).
   metallb_ip      = "${var.network_base}.${local.subnet_end}"
-  last_node_octet = local.subnet_start + local.total_nodes - 1
+  last_node_octet = local.subnet_start + (var.additional_workers_count > 0 ? local.control_plane_slots + var.additional_workers_count : var.node_count) - 1
 }
 
 check "nodes_fit_in_subnet" {
   assert {
     condition     = local.last_node_octet < local.subnet_end
-    error_message = "Le nombre de noeuds (${local.total_nodes}) déborde sur l'IP MetalLB réservée en fin de sous-plage (.${local.subnet_end}) — réduire node_count/additional_workers_count ou augmenter subnet_size dans ip-plan.auto.tfvars."
+    error_message = "Les workers (${var.additional_workers_count}, à partir de la ${local.control_plane_slots + 1}e IP) débordent sur l'IP MetalLB réservée en fin de sous-plage (.${local.subnet_end}) — réduire additional_workers_count ou augmenter subnet_size dans ip-plan.auto.tfvars."
   }
 }
 

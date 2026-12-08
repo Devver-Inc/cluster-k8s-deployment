@@ -25,6 +25,16 @@ rke2_version: "v1.36.5+rke2r1"
 # (ingress-nginx retiré upstream). Ne s'applique qu'à l'installation : un
 # cluster existant n'est pas mis à jour par ce playbook.
 
+# Control planes réservés au système (inventaire : control_plane_schedulable,
+# écrit par Terraform). Taint recommandé par RKE2 pour des serveurs dédiés :
+# les composants de RKE2 (CoreDNS, metrics-server, jobs helm, CNI) le
+# tolèrent, les applications vont sur les workers. Les inventaires d'avant
+# cette variable (sans worker) restent schedulables.
+control_plane_schedulable: true
+rke2_cp_taint: "CriticalAddonsOnly=true:NoExecute"
+rke2_server_taint_config: >-
+  {{ '' if control_plane_schedulable | bool else 'node-taint: ["' ~ rke2_cp_taint ~ '"]' }}
+
 # MetalLB (déployé par RKE2 via /var/lib/rancher/rke2/server/manifests, voir
 # 03-cluster-init.yml) : annonce en L2 l'IP réservée par Terraform au cluster
 # (metallb_ip, inventaire) et la donne au Service LoadBalancer de Traefik.
@@ -37,7 +47,7 @@ metallb_chart_version: "0.16.1"
 # externalTrafficPolicy: Local, donc sans SNAT). Un en-tête PROXY venant d'une
 # autre adresse est ignoré (la connexion passe, l'IP vue est la source TCP).
 frontal_source_ips:
-  - 192.168.20.8/32
+  - 10.1.20.8/32
 
 # Plugin Traefik de validation des JWT (Logto) : création de tunnel OpenTunnel
 # (chart opentunnel, Middleware plugin "jwt"). Version figée, téléchargée par

@@ -12,7 +12,7 @@ variable "network_base" {
 variable "gateway" {
   description = "Gateway réseau des VMs"
   type        = string
-  default     = "192.168.45.200"
+  default     = "192.168.45.254"
 }
 
 variable "network_range_start" {
@@ -41,19 +41,26 @@ variable "org_subnet_index" {
 }
 
 variable "node_count" {
-  description = "Nombre de noeuds master+worker (control-plane ET schedulable). 1 (single node, cluster de test) ou >= 3 (HA)."
+  description = "Nombre de control planes (etcd + API Kubernetes) : 1 ou 3. Les applications tournent sur les workers (additional_workers_count), sauf si control_plane_schedulable = true."
   type        = number
 
   # 2 est refusé : avec 2 membres etcd, la perte d'un seul noeud fait perdre
-  # le quorum — moins disponible qu'un cluster single node.
+  # le quorum — moins disponible qu'un seul control plane. Plus de 3 : pas
+  # d'IP prévue (les 3 premières IP de la sous-plage leur sont réservées).
   validation {
-    condition     = var.node_count == 1 || var.node_count >= 3
-    error_message = "node_count doit valoir 1 (single node, test) ou être >= 3 (HA control-plane). 2 est interdit (quorum etcd)."
+    condition     = contains([1, 3], var.node_count)
+    error_message = "node_count (control planes) doit valoir 1 ou 3. 2 est interdit (quorum etcd)."
   }
 }
 
+variable "control_plane_schedulable" {
+  description = "true : les control planes font aussi tourner les applications (cluster de test sans worker). false : taint CriticalAddonsOnly, seuls les composants système y tournent, il faut au moins un worker."
+  type        = bool
+  default     = false
+}
+
 variable "additional_workers_count" {
-  description = "Nombre de noeuds WORKER-ONLY supplémentaires, en plus des node_count master+worker"
+  description = "Nombre de workers (applications), en plus des node_count control planes. Au plus subnet_size - 4 (3 IP réservées aux control planes, 1 à MetalLB)."
   type        = number
   default     = 0
 }
@@ -81,19 +88,19 @@ variable "template_name" {
 }
 
 variable "master_cpu_cores" {
-  description = "Nombre de coeurs CPU pour les noeuds master+worker"
+  description = "Nombre de coeurs CPU des control planes"
   type        = number
   default     = 4
 }
 
 variable "master_memory" {
-  description = "RAM (Mo) pour les noeuds master+worker"
+  description = "RAM (Mo) des control planes"
   type        = number
   default     = 6144
 }
 
 variable "master_disk_size" {
-  description = "Taille du disque système (Go) pour les noeuds master+worker"
+  description = "Taille du disque système (Go) des control planes"
   type        = number
   default     = 40
 }
@@ -140,9 +147,9 @@ variable "worker_disk_size" {
 }
 
 variable "worker_extra_disk_size" {
-  description = "Taille du disque additionnel (Go) pour les noeuds worker-only, ex: stockage données"
+  description = "Taille (Go) d'un disque additionnel (scsi1) sur chaque worker. 0 = aucun (défaut) : aucun playbook ne l'utilise, les volumes des applications sont sur le NAS."
   type        = number
-  default     = 150
+  default     = 0
 }
 
 variable "vm_user" {

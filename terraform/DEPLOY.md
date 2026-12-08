@@ -155,40 +155,81 @@ cat ansible-inventory/inventory-prod.ini   # groupes [server]/[agent] peuplés
 terraform destroy
 ```
 
-## Cluster de test perso (single node)
+## Topologie : 1 control plane + workers
 
-Même procédure que ci-dessus. Seul le dimensionnement change :
+Un cluster = `node_count` control planes (etcd et API) et
+`additional_workers_count` workers (les applications).
 
-- Le dossier s'appelle `<prenom>-dev` (domaine `<prenom>-dev.devver.app`).
-- Mettre `node_count = 1` et `master_memory = 10240` (4 vCPU). 2 noeuds sont refusés, à cause du quorum etcd.
-- Mettre `kubernetes_git_revision` sur la branche à tester, ou laisser `main`.
+| | Défaut (template) | Pourquoi |
+|---|---|---|
+| Control planes | `node_count = 1`, 2 vCPU / 4 Go | Un seul hyperviseur : 3 membres etcd n'apportent aucune vraie HA et triplent les écritures etcd sur les mêmes SSD (bench du 2026-12-08, `homelab/bench-storage/RECAP.md`). `3` reste possible, `2` est refusé (quorum). |
+| Workers | `additional_workers_count = 2`, 4 vCPU / 8 Go | On en ajoute quand la charge monte (push : job `add-worker`). Plus tard, déborder sur un second hôte Proxmox. |
+| Applications sur le control plane | non (`control_plane_schedulable = false`) | Taint `CriticalAddonsOnly=true:NoExecute` : seuls les composants système de RKE2 y tournent, les IO des pods ne gênent plus etcd. Il faut au moins un worker. |
 
-Limites :
-- Pas de HA : un reboot ou une mise à jour coupe tout le cluster.
-- Passer de 1 à 3 masters n'est pas un chemin testé. Recréer le cluster à la place.
-- Ce qui reste à faire pour chaque cluster ne change pas :
-  - une entrée dans `org_subnet_index` (la plage actuelle permet 9 clusters au total) ;
-  - un partage NFS dédié sur le NAS ;
-  - deux runs de pipeline ;
-  - environ 11 certificats Let's Encrypt.
+IP et VMID : les 3 premières IP de la sous-plage sont réservées aux control
+planes (`.100` à `.102` pour l'index 0), les workers commencent à la 4e
+(`.103`). Changer `node_count` ne déplace donc aucun worker. Avec
+`subnet_size = 10`, il y a au plus 6 workers.
 
-## Stockage des nouveaux clusters (etcd dédié)
+**Cluster de test perso** : dossier `<prenom>-dev`, `node_count = 1`,
+`additional_workers_count = 0`, `control_plane_schedulable = true`,
+`master_cpu_cores = 4`, `master_memory = 10240`. Pas de HA : un reboot coupe
+tout le cluster.
 
-Le template place chaque cluster ainsi :
+Ce qui reste à faire pour chaque cluster ne change pas :
+- une entrée dans `org_subnet_index` (la plage actuelle permet 9 clusters au total) ;
+- un partage NFS dédié sur le NAS ;
+- deux runs de pipeline ;
+- environ 11 certificats Let's Encrypt.
+
+## Stockage
 
 | Disque | Datastore | Variable |
 |---|---|---|
-| Système, pods (images, logs), cloud-init | `nfs-pve-prod` | `datastore_id` |
-| etcd (`scsi1`, 10 Go, monté sur `/var/lib/rancher/rke2/server/db`) | `SSD-PVE-DATA` | `etcd_disk_size`, `etcd_disk_datastore_id` |
+| etcd (`scsi1` du control plane, 10 Go, monté sur `/var/lib/rancher/rke2/server/db`) | `M2-PVE-DATA` | `etcd_disk_size`, `etcd_disk_datastore_id` |
+| Système du control plane, workers, cloud-init | `SSD-PVE-DATA` | `datastore_id` (`master_os_datastore_id` pour le seul système du control plane) |
+| Volumes des applications | NAS (partage NFS du cluster) | `nfs_server`, `nfs_share` |
 
-Pourquoi : etcd est très sensible à la latence de `fsync`. Tests de charge sur sg-vr-dev (2026-11) :
-- tout sur `SSD-PVE-DATA` : le SSD sature sous les écritures des pods, l'API tombe et le control plane redémarre en boucle ;
-- tout sur `nfs-pve-prod` : etcd est trop lent (requêtes jusqu'à 20 s), même sur un disque à lui ;
-- etcd seul sur `SSD-PVE-DATA`, le reste sur `nfs-pve-prod` : aucune coupure, aucune écriture lente, aucun redémarrage.
+Pourquoi : etcd est très sensible à la latence de `fsync`.
+- Tests de charge sur sg-vr-dev (2026-11) : etcd sur le même disque que les
+  pods sature et le control plane redémarre en boucle ; sur NFS, etcd est trop
+  lent sous charge (requêtes jusqu'à 20 s). Seul un disque etcd dédié a tenu.
+- Bench du 2026-12-08 (fio, test officiel etcd, critère p99 < 10 ms) :
+  `M2-PVE-DATA` 1,6 ms, `SSD-PVE-DATA` (mirror + TRIM) 1,8 ms. Le M.2 tient
+  mieux les écritures longues (132 Mo/s contre 14 Mo/s).
 
-Le playbook `ansible/playbooks/tasks/etcd-disk.yml` formate et monte le disque avant le démarrage de RKE2. `rke2-server` refuse de démarrer si le disque n'est pas monté, pour ne pas repartir sur un etcd vide.
+Le playbook `ansible/playbooks/tasks/etcd-disk.yml` formate et monte le disque
+avant le démarrage de RKE2, ou y migre etcd sur un cluster en service (arrêt de
+RKE2, copie, montage, redémarrage). `rke2-server` refuse de démarrer si le
+disque n'est pas monté, pour ne pas repartir sur un etcd vide.
 
-Clusters existants : rien ne change (`etcd_disk_size` vaut 0 par défaut). Le playbook sait migrer etcd sur un cluster en service : il arrête RKE2 et ses conteneurs, copie etcd, monte le disque et redémarre. Cette migration est validée en single node, **pas encore en HA**. À tester sur un cluster de test avant tout cluster en service.
+## Passer un cluster de 3 control planes à 1 + workers
+
+Procédure suivie pour devver-dev (2026-12). Le retrait d'un control plane n'est
+**jamais** fait par la pipeline (`detect-cluster-plan.sh` refuse) : étapes 3
+et 4 à la main.
+
+1. **Snapshot etcd** sur master-1 : `rke2 etcd-snapshot save --name avant-1cp`,
+   copié hors du PVE.
+2. **Ajouter les workers** sans toucher aux control planes :
+   `node_count = 3`, `additional_workers_count = 2`, push. Job `add-worker`
+   puis `configure` : les workers rejoignent le cluster, le taint est posé sur
+   les 3 control planes et les applications partent sur les workers.
+3. **Retirer master-3 puis master-2**, un par un :
+   ```bash
+   kubectl drain <nœud> --ignore-daemonsets --delete-emptydir-data
+   kubectl delete node <nœud>        # RKE2 retire le membre etcd
+   # sur le nœud :
+   systemctl disable --now rke2-server && rke2-uninstall.sh
+   ```
+   Vérifier `etcdctl member list` (un membre de moins) avant le suivant.
+4. **Détruire leurs VM** : `node_count = 1`, puis `terraform apply` en local
+   (`-target` sur `module.cluster.proxmox_virtual_environment_vm.mixed["master-2"]`
+   et `["master-3"]`), le plan ne doit montrer que ces deux suppressions.
+5. **Redimensionner master-1 et déplacer etcd** : tailles et `etcd_disk_*`
+   dans `values.auto.tfvars`, `action=create` (mise à jour sur place, la VM
+   redémarre), puis `action=configure` (`etcd-disk.yml` migre etcd). Coupure
+   de l'API de quelques minutes.
 
 ## Via la pipeline CI
 

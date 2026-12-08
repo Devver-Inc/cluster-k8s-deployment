@@ -6,7 +6,10 @@ resource "local_file" "ansible_inventory" {
     mixed_nodes       = local.mixed_nodes
     worker_only_nodes = local.worker_only_nodes
     metallb_ip        = local.metallb_ip
-    cluster_vars      = merge(var.cluster_vars, { etcd_disk = tostring(var.etcd_disk_size > 0) })
+    cluster_vars = merge(var.cluster_vars, {
+      etcd_disk                 = tostring(var.etcd_disk_size > 0)
+      control_plane_schedulable = tostring(var.control_plane_schedulable)
+    })
   })
 }
 

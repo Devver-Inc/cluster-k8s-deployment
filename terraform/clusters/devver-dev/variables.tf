@@ -85,7 +85,14 @@ variable "org_subnet_index" {
 }
 
 variable "node_count" {
-  type = number
+  description = "Nombre de control planes : 1 ou 3."
+  type        = number
+}
+
+variable "control_plane_schedulable" {
+  description = "true : les control planes font aussi tourner les applications. false (défaut) : réservés au système, au moins un worker requis."
+  type        = bool
+  default     = false
 }
 
 variable "additional_workers_count" {
@@ -126,6 +133,24 @@ variable "master_disk_size" {
   default = 40
 }
 
+variable "master_os_datastore_id" {
+  description = "Datastore du disque système des masters (vide = datastore_id). Le changer déplace le disque, sans recréer la VM."
+  type        = string
+  default     = ""
+}
+
+variable "etcd_disk_size" {
+  description = "Disque dédié à etcd sur chaque master (Go). 0 = désactivé."
+  type        = number
+  default     = 0
+}
+
+variable "etcd_disk_datastore_id" {
+  description = "Datastore du disque etcd (vide = même que le disque système)."
+  type        = string
+  default     = ""
+}
+
 variable "worker_cpu_cores" {
   type    = number
   default = 4
@@ -142,8 +167,9 @@ variable "worker_disk_size" {
 }
 
 variable "worker_extra_disk_size" {
-  type    = number
-  default = 150
+  description = "Disque additionnel (Go) sur chaque worker. 0 = aucun (aucun playbook ne l'utilise)."
+  type        = number
+  default     = 0
 }
 
 # Injectées via ip-plan.auto.tfvars (symlink vers ../../ip-plan.auto.tfvars)
@@ -182,5 +208,5 @@ variable "vault_secret_id" {
 
 variable "proxmox_url" {
   type    = string
-  default = "https://192.168.5.3:8006/"
+  default = "https://10.1.5.3:8006/"
 }
