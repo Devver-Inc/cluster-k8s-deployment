@@ -41,8 +41,10 @@ kubernetes_git_revision = "main"
 proxmox_node = "pve-01"
 # Stockage (bench du 2026-12-08, homelab/bench-storage/RECAP.md) : etcd est
 # très sensible à la latence de fsync, il a son propre disque sur le stockage
-# le plus rapide ; le reste (système, workers, cloud-init) sur SSD-PVE-DATA.
+# le plus rapide, comme le système du control plane ; workers et cloud-init
+# sur SSD-PVE-DATA.
 datastore_id           = "SSD-PVE-DATA"
+master_os_datastore_id = "M2-PVE-DATA" # système du control plane, avec etcd
 etcd_disk_size         = 10
 etcd_disk_datastore_id = "M2-PVE-DATA"
 template_name          = "tpl-rocky10-cloudinit"

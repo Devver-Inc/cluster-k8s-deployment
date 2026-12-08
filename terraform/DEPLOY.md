@@ -187,7 +187,8 @@ Ce qui reste à faire pour chaque cluster ne change pas :
 | Disque | Datastore | Variable |
 |---|---|---|
 | etcd (`scsi1` du control plane, 10 Go, monté sur `/var/lib/rancher/rke2/server/db`) | `M2-PVE-DATA` | `etcd_disk_size`, `etcd_disk_datastore_id` |
-| Système du control plane, workers, cloud-init | `SSD-PVE-DATA` | `datastore_id` (`master_os_datastore_id` pour le seul système du control plane) |
+| Système du control plane | `M2-PVE-DATA` | `master_os_datastore_id` (changer la valeur déplace le disque, sans recréer la VM) |
+| Workers, cloud-init | `SSD-PVE-DATA` | `datastore_id` |
 | Volumes des applications | NAS (partage NFS du cluster) | `nfs_server`, `nfs_share` |
 
 Pourquoi : etcd est très sensible à la latence de `fsync`.
@@ -226,10 +227,11 @@ et 4 à la main.
 4. **Détruire leurs VM** : `node_count = 1`, puis `terraform apply` en local
    (`-target` sur `module.cluster.proxmox_virtual_environment_vm.mixed["master-2"]`
    et `["master-3"]`), le plan ne doit montrer que ces deux suppressions.
-5. **Redimensionner master-1 et déplacer etcd** : tailles et `etcd_disk_*`
+5. **Redimensionner master-1, déplacer etcd et son disque système** : tailles et `etcd_disk_*`
    dans `values.auto.tfvars`, `action=create` (mise à jour sur place, la VM
    redémarre), puis `action=configure` (`etcd-disk.yml` migre etcd). Coupure
-   de l'API de quelques minutes.
+   de l'API de quelques minutes. Le disque système se déplace avec
+   `master_os_datastore_id` (`terraform apply`, à chaud, ~1,5 min pour 40 Go).
 
 ## Via la pipeline CI
 

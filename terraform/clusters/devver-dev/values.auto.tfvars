@@ -38,9 +38,11 @@ kubernetes_git_revision = "main"
 
 proxmox_node = "pve-01"
 # Stockage (bench du 2026-12-08, homelab/bench-storage/RECAP.md) :
-#   - etcd (scsi1, 10 Go) : M2-PVE-DATA, le disque le plus rapide en fsync ;
-#   - système du control plane, workers, cloud-init : SSD-PVE-DATA.
+#   - control plane (système + etcd sur scsi1, 10 Go) : M2-PVE-DATA, le disque
+#     le plus rapide en fsync ;
+#   - workers et cloud-init : SSD-PVE-DATA.
 datastore_id           = "SSD-PVE-DATA"
+master_os_datastore_id = "M2-PVE-DATA"
 etcd_disk_size         = 10
 etcd_disk_datastore_id = "M2-PVE-DATA"
 template_name          = "tpl-rocky10-cloudinit"
