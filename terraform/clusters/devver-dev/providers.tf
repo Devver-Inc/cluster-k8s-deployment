@@ -58,15 +58,16 @@ provider "cloudflare" {
 module "cluster" {
   source = "../../module"
 
-  org                      = local.cluster_id
-  network_base             = var.network_base
-  network_range_start      = var.network_range_start
-  network_range_end        = var.network_range_end
-  subnet_size              = var.subnet_size
-  org_subnet_index         = var.org_subnet_index
-  node_count               = var.node_count
-  additional_workers_count = var.additional_workers_count
-  tags                     = var.tags
+  org                       = local.cluster_id
+  network_base              = var.network_base
+  network_range_start       = var.network_range_start
+  network_range_end         = var.network_range_end
+  subnet_size               = var.subnet_size
+  org_subnet_index          = var.org_subnet_index
+  node_count                = var.node_count
+  additional_workers_count  = var.additional_workers_count
+  control_plane_schedulable = var.control_plane_schedulable
+  tags                      = var.tags
 
   proxmox_node  = var.proxmox_node
   datastore_id  = var.datastore_id
@@ -75,6 +76,10 @@ module "cluster" {
   master_cpu_cores = var.master_cpu_cores
   master_memory    = var.master_memory
   master_disk_size = var.master_disk_size
+
+  master_os_datastore_id = var.master_os_datastore_id
+  etcd_disk_size         = var.etcd_disk_size
+  etcd_disk_datastore_id = var.etcd_disk_datastore_id
 
   worker_cpu_cores       = var.worker_cpu_cores
   worker_memory          = var.worker_memory

@@ -58,15 +58,16 @@ provider "cloudflare" {
 module "cluster" {
   source = "../../module"
 
-  org                      = local.cluster_id
-  network_base             = var.network_base
-  network_range_start      = var.network_range_start
-  network_range_end        = var.network_range_end
-  subnet_size              = var.subnet_size
-  org_subnet_index         = var.org_subnet_index
-  node_count               = var.node_count
-  additional_workers_count = var.additional_workers_count
-  tags                     = var.tags
+  org                       = local.cluster_id
+  network_base              = var.network_base
+  network_range_start       = var.network_range_start
+  network_range_end         = var.network_range_end
+  subnet_size               = var.subnet_size
+  org_subnet_index          = var.org_subnet_index
+  node_count                = var.node_count
+  additional_workers_count  = var.additional_workers_count
+  control_plane_schedulable = var.control_plane_schedulable
+  tags                      = var.tags
 
   proxmox_node  = var.proxmox_node
   datastore_id  = var.datastore_id

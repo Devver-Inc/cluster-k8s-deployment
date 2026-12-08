@@ -161,6 +161,7 @@
         dest: /etc/rancher/rke2/config.yaml
         content: |
           write-kubeconfig-mode: "0640"
+          {{ rke2_server_taint_config }}
         mode: "0644"
 
     - name: Démarrer et activer rke2-server
@@ -214,6 +215,7 @@
           server: "https://{{ rke2_first_server_ip }}:9345"
           token: "{{ rke2_join_token }}"
           write-kubeconfig-mode: "0640"
+          {{ rke2_server_taint_config }}
         mode: "0644"
       no_log: true
 
@@ -284,6 +286,19 @@
       retries: 30
       delay: 10
       changed_when: false
+
+    # node-taint (config.yaml) n'est appliqué qu'à l'inscription d'un nœud :
+    # cette tâche pose (ou retire) le taint sur les control planes déjà
+    # inscrits. Pose sur un cluster en service : les pods des applications
+    # sont évincés vers les workers.
+    - name: Taint des control planes (réservés au système sauf control_plane_schedulable)
+      ansible.builtin.shell: >-
+        /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml
+        taint nodes -l node-role.kubernetes.io/control-plane=true
+        {{ rke2_cp_taint ~ ('-' if control_plane_schedulable | bool else ' --overwrite') }}
+      register: _cp_taint
+      changed_when: "'tainted' in _cp_taint.stdout or 'untainted' in _cp_taint.stdout"
+      failed_when: _cp_taint.rc != 0 and 'not found' not in _cp_taint.stderr
 
     - name: Lire le kubeconfig généré par RKE2
       ansible.builtin.slurp:

@@ -1,5 +1,5 @@
 ---
-# Préparation système de base — Rocky Linux 9. Cible tous les noeuds
+# Préparation système de base — Rocky Linux 9 et 10. Cible tous les noeuds
 # (server+agent). Doit tourner avant 02-dependencies.yml.
 #
 # Usage :
@@ -35,6 +35,30 @@
         update_cache: true
         exclude: "rke2-*"
       when: not (_rke2_bin.results | selectattr('stat.exists') | list)
+
+    # Rocky 10 : br_netfilter (requis par le CNI) est dans kernel-modules-extra,
+    # absent de l'image cloud (seul kernel-modules-core y est). Ces paquets
+    # suivent le noyau le plus récent : si le noyau en cours n'a pas le module (mise à jour du noyau
+    # juste au-dessus), redémarrage sur le nouveau noyau — nouveau nœud
+    # seulement, jamais un nœud déjà dans le cluster.
+    - name: Modules noyau complets (br_netfilter dans kernel-modules-extra)
+      ansible.builtin.dnf:
+        name: [kernel-modules, kernel-modules-extra]
+        state: present
+      when: ansible_distribution_major_version is version('10', '>=')
+
+    - name: br_netfilter disponible pour le noyau en cours ?
+      ansible.builtin.command: modinfo -n br_netfilter
+      register: _br_netfilter
+      changed_when: false
+      failed_when: false
+
+    - name: Redémarrer sur le noyau qui a br_netfilter (nouveau nœud seulement)
+      ansible.builtin.reboot:
+        reboot_timeout: 600
+      when:
+        - _br_netfilter.rc != 0
+        - not (_rke2_bin.results | selectattr('stat.exists') | list)
 
     - name: Configurer les serveurs DNS
       ansible.builtin.copy:

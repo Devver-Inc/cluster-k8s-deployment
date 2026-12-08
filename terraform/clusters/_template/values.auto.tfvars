@@ -11,14 +11,15 @@
 
 org                      = "REPLACE_ME_ORG"
 env                      = "REPLACE_ME_ENV" # prod | staging | dev
-node_count               = 3                # 1 = single node (cluster de test perso, pas de HA) ; >= 3 = HA. 2 interdit.
-additional_workers_count = 0
-tags                     = ["devver", "REPLACE_ME_ORG", "REPLACE_ME_ENV"]
+node_count               = 1                # control planes : 1 ou 3 (2 interdit, quorum etcd)
+additional_workers_count = 2                # workers (applications). 0 seulement avec control_plane_schedulable = true
+# control_plane_schedulable = true # cluster de test sans worker : tout sur le control plane
+tags = ["devver", "REPLACE_ME_ORG", "REPLACE_ME_ENV"]
 
 # Stockage : partage NFS DÉDIÉ à ce cluster, créé au préalable sur le NAS
 # (accès NFS réservé aux IP des noeuds de ce cluster). Nom EXACT du partage
 # sur le NAS (convention : /volume1/NFS_K8S_<ORG>_<ENV>, en majuscules, "_").
-nfs_server = "192.168.10.5"
+nfs_server = "10.1.10.5"
 nfs_share  = "/volume1/NFS_K8S_REPLACE_ME"
 
 # Domaine du cluster (calculé, source de vérité pour ArgoCD et les apps) :
@@ -37,29 +38,30 @@ nfs_share  = "/volume1/NFS_K8S_REPLACE_ME"
 # chart racine argocd/ — sinon ArgoCD ne déploie rien).
 kubernetes_git_revision = "main"
 
-proxmox_node = "PROXMOX-PVE1"
-# Stockage des VMs (mesuré sur sg-vr-dev, 2026-11-21) : etcd est très sensible
-# à la latence de fsync. Sur un même stockage que les pods, il sature et le
-# control plane redémarre en boucle (API indisponible). Choix retenu :
-#   - disque système, pods, cloud-init : nfs-pve-prod ;
-#   - disque dédié etcd (scsi1, 10 Go)  : SSD-PVE-DATA, rien d'autre dessus.
-datastore_id           = "nfs-pve-prod"
+proxmox_node = "pve-01"
+# Stockage (bench du 2026-12-08, homelab/bench-storage/RECAP.md) : etcd est
+# très sensible à la latence de fsync, il a son propre disque sur le stockage
+# le plus rapide, comme le système du control plane ; workers et cloud-init
+# sur SSD-PVE-DATA.
+datastore_id           = "SSD-PVE-DATA"
+master_os_datastore_id = "M2-PVE-DATA" # système du control plane, avec etcd
 etcd_disk_size         = 10
-etcd_disk_datastore_id = "SSD-PVE-DATA"
-template_name          = "rocky9-cloud-template"
+etcd_disk_datastore_id = "M2-PVE-DATA"
+template_name          = "tpl-rocky10-cloudinit"
 
 # Ressources personnalisables indépendamment par org/environnement (valeurs par
-# défaut dans module/variables.tf si omises ici) :
-# master_cpu_cores = 4
-# master_memory    = 6144
-# master_disk_size = 40
-#
-# Single node (node_count = 1) : toute la stack tourne sur une VM, prévoir
-# ~10 GiB (devver-dev consomme ~11 GiB répartis sur 3 noeuds) :
-# master_cpu_cores = 4
-# master_memory    = 10240
+# défaut dans module/variables.tf si omises ici).
+# Control plane réservé au système : petit.
+master_cpu_cores = 2
+master_memory    = 4096
+master_disk_size = 40
 
-# worker_cpu_cores       = 4
-# worker_memory          = 6144
-# worker_disk_size       = 40
-# worker_extra_disk_size = 150
+# Workers : les applications (~11 GiB pour la stack devver).
+worker_cpu_cores = 4
+worker_memory    = 8192
+worker_disk_size = 40
+# worker_extra_disk_size = 0 # disque additionnel, aucun playbook ne l'utilise
+#
+# Cluster de test sans worker (control_plane_schedulable = true,
+# additional_workers_count = 0) : toute la stack sur le control plane, prévoir
+# master_cpu_cores = 4 et master_memory = 10240.

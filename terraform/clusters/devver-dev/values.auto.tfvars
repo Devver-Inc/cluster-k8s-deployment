@@ -9,15 +9,16 @@
 # utilisé par la CI (scripts/list-orgs.sh), les noms de VM, devver-infra-deployment/<org>-<env>
 # et la structure Vault Kubernetes (terraform/vault/k8s-secrets.tf).
 
-org                      = "devver"
-env                      = "dev" # prod | staging | dev
-node_count               = 3     # minimum 3 (masters+workers)
-additional_workers_count = 0
-tags                     = ["devver", "dev"]
+org                       = "devver"
+env                       = "dev" # prod | staging | dev
+node_count                = 1     # control planes : 1 ou 3 (2 interdit, quorum etcd)
+control_plane_schedulable = false
+additional_workers_count  = 2 # workers (applications), IP à partir de .103
+tags                      = ["devver", "dev"]
 
 # Stockage : partage NFS DÉDIÉ à ce cluster, créé au préalable sur le NAS
 # (accès NFS réservé aux IP des noeuds de ce cluster).
-nfs_server = "192.168.10.5"
+nfs_server = "10.1.10.5"
 nfs_share  = "/volume1/NFS_K8S_DEVVER_DEV"
 
 # Domaine du cluster (calculé, source de vérité pour ArgoCD et les apps) :
@@ -35,17 +36,24 @@ nfs_share  = "/volume1/NFS_K8S_DEVVER_DEV"
 # une branche pendant les tests, un tag en prod).
 kubernetes_git_revision = "main"
 
-proxmox_node  = "PROXMOX-PVE1"
-datastore_id  = "SSD-PVE-DATA"
-template_name = "rocky9-cloud-template"
+proxmox_node = "pve-01"
+# Stockage (bench du 2026-12-08, homelab/bench-storage/RECAP.md) :
+#   - control plane (système + etcd sur scsi1, 10 Go) : M2-PVE-DATA, le disque
+#     le plus rapide en fsync ;
+#   - workers et cloud-init : SSD-PVE-DATA.
+datastore_id           = "SSD-PVE-DATA"
+master_os_datastore_id = "M2-PVE-DATA"
+etcd_disk_size         = 10
+etcd_disk_datastore_id = "M2-PVE-DATA"
+template_name          = "tpl-rocky10-cloudinit"
 
 # Ressources personnalisables indépendamment par org/environnement (valeurs par
 # défaut dans module/variables.tf si omises ici) :
-master_cpu_cores = 4
-master_memory    = 6144
+# Control plane réservé au système (control_plane_schedulable = false) : petit.
+master_cpu_cores = 2
+master_memory    = 4096
 master_disk_size = 40
 
-# worker_cpu_cores       = 4
-# worker_memory          = 6144
-# worker_disk_size       = 40
-# worker_extra_disk_size = 150
+worker_cpu_cores = 4
+worker_memory    = 8192
+worker_disk_size = 40
