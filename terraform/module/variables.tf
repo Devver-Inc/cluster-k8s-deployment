@@ -16,27 +16,27 @@ variable "gateway" {
 }
 
 variable "network_range_start" {
-  description = "Début de la plage globale disponible pour tous les clusters (voir ip-plan.auto.tfvars)"
+  description = "Début de la plage globale disponible pour tous les clusters (voir network.tfvars)"
   type        = number
 }
 
 variable "network_range_end" {
-  description = "Fin de la plage globale disponible pour tous les clusters (voir ip-plan.auto.tfvars)"
+  description = "Fin de la plage globale disponible pour tous les clusters (voir network.tfvars)"
   type        = number
 }
 
 variable "subnet_size" {
-  description = "Nombre d'IP réservées par org (noeuds + 1 IP MetalLB en dernière position), voir ip-plan.auto.tfvars"
+  description = "Nombre d'IP réservées par org (noeuds + 1 IP MetalLB en dernière position), voir network.tfvars"
   type        = number
 }
 
 variable "org_subnet_index" {
-  description = "Registre centralisé { org => subnet_index } — voir ip-plan.auto.tfvars. Le module y lit l'index de var.org et valide qu'aucun doublon n'existe entre orgs."
+  description = "{ org => subnet_index }. La stack n'y met que le cluster courant ; l'unicité entre clusters est vérifiée par scripts/check-clusters.sh."
   type        = map(number)
 
   validation {
     condition     = length(distinct(values(var.org_subnet_index))) == length(var.org_subnet_index)
-    error_message = "Deux orgs partagent le même subnet_index dans org_subnet_index (ip-plan.auto.tfvars) — corriger avant de continuer, une collision d'IP serait sinon possible."
+    error_message = "Deux orgs partagent le même subnet_index dans org_subnet_index — corriger avant de continuer, une collision d'IP serait sinon possible."
   }
 }
 

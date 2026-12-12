@@ -1,5 +1,5 @@
 terraform {
-  required_version = ">= 1.5"
+  required_version = ">= 1.10" # use_lockfile du backend
 
   required_providers {
     proxmox = {
@@ -39,14 +39,16 @@ provider "proxmox" {
 }
 
 # Identifiant unique du cluster = nom du dossier clusters/<org>-<env>/ — c'est
-# lui que manipulent la CI, le registre IP, les noms d'auth/policies Vault et les
-# noms de VM (le module l'appelle encore "org" par historique).
+# lui que manipulent la CI, les noms d'auth/policies Vault et les noms de VM
+# (le module l'appelle encore "org" par historique). org et env en sont déduits.
 locals {
-  cluster_id = "${var.org}-${var.env}"
+  cluster_id = var.cluster_id
+  org        = regex("^(.+)-(prod|staging|dev)$", var.cluster_id)[0]
+  env        = regex("^(.+)-(prod|staging|dev)$", var.cluster_id)[1]
 
   # Domaine du cluster (règle : voir variable cluster_domain).
-  default_domain = var.org == "devver" ? (
-    var.env == "prod" ? var.base_domain : "${var.env}.${var.base_domain}"
+  default_domain = local.org == "devver" ? (
+    local.env == "prod" ? var.base_domain : "${local.env}.${var.base_domain}"
   ) : "${local.cluster_id}.${var.base_domain}"
   cluster_domain = var.cluster_domain != "" ? var.cluster_domain : local.default_domain
 }
@@ -56,14 +58,14 @@ provider "cloudflare" {
 }
 
 module "cluster" {
-  source = "../../module"
+  source = "../module"
 
   org                       = local.cluster_id
   network_base              = var.network_base
   network_range_start       = var.network_range_start
   network_range_end         = var.network_range_end
   subnet_size               = var.subnet_size
-  org_subnet_index          = var.org_subnet_index
+  org_subnet_index          = { (local.cluster_id) = var.subnet_index }
   node_count                = var.node_count
   additional_workers_count  = var.additional_workers_count
   control_plane_schedulable = var.control_plane_schedulable
@@ -107,6 +109,10 @@ output "metallb_ip" {
   value = module.cluster.metallb_ip
 }
 
-output "ansible_inventory_path" {
-  value = module.cluster.ansible_inventory_path
+# Inventaire Ansible, recalculé depuis le state : scripts/cluster-tf.sh
+# <cluster> inventory l'écrit dans ansible/inventory-<cluster>.ini (non
+# committé). La pipeline ne committe plus rien sur la branche pendant un run.
+output "ansible_inventory" {
+  value     = module.cluster.ansible_inventory
+  sensitive = true
 }

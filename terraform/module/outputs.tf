@@ -1,6 +1,10 @@
-resource "local_file" "ansible_inventory" {
-  filename = "${path.root}/ansible-inventory/inventory-${var.org}.ini"
-  content = templatefile("${path.module}/inventory.tpl", {
+# Inventaire Ansible du cluster, en sortie plutôt qu'en fichier local : il se
+# relit depuis le state à tout moment (terraform output), sans commit.
+output "ansible_inventory" {
+  description = "Inventaire Ansible du cluster (contenu INI)"
+  # vm_user vient de Vault (valeur sensible) : terraform output -raw l'affiche quand même.
+  sensitive = true
+  value = templatefile("${path.module}/inventory.tpl", {
     org               = var.org
     vm_user           = var.vm_user
     mixed_nodes       = local.mixed_nodes
@@ -23,7 +27,3 @@ output "metallb_ip" {
   value       = local.metallb_ip
 }
 
-output "ansible_inventory_path" {
-  description = "Chemin de l'inventaire Ansible généré"
-  value       = local_file.ansible_inventory.filename
-}

@@ -1,17 +1,9 @@
-# Template de cluster — copier ce dossier vers clusters/<org>-<env>/, puis :
-# 1. Remplacer devver / dev (ici et backend.hcl) par le vrai nom d'org et l'env.
-# 2. Ajouter <org>-<env> à org_subnet_index dans ../../ip-plan.auto.tfvars (prochain index libre).
-# 3. Recréer le symlink : ln -s ../../ip-plan.auto.tfvars ip-plan.auto.tfvars
-# 4. Ajuster node_count/tags/ressources ci-dessous selon le besoin réel du cluster.
-# subnet_index n'est PAS défini ici : lu automatiquement depuis org_subnet_index["<org>-<env>"].
-#
-# Le nom du dossier DOIT être "<org>-<env>" : c'est l'identifiant de cluster
-# utilisé par la CI (scripts/list-orgs.sh), les noms de VM, devver-infra-deployment/<org>-<env>
-# et la structure Vault Kubernetes (terraform/vault/k8s-secrets.tf).
+# Cluster devver-dev : SEUL fichier à écrire pour un cluster. Le code
+# Terraform est commun (terraform/stack/), le nom du dossier donne
+# l'identifiant <org>-<env> (org et env en sont déduits). Voir clusters/README.md.
 
-org                       = "devver"
-env                       = "dev" # prod | staging | dev
-node_count                = 1     # control planes : 1 ou 3 (2 interdit, quorum etcd)
+subnet_index              = 0 # sous-plage réseau : 192.168.45.100 à .109 (unique, voir network.tfvars)
+node_count                = 1 # control planes : 1 ou 3 (2 interdit, quorum etcd)
 control_plane_schedulable = false
 additional_workers_count  = 2 # workers (applications), IP à partir de .103
 tags                      = ["devver", "dev"]

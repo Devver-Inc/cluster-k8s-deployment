@@ -3,7 +3,7 @@
 # (server+agent). Doit tourner avant 02-dependencies.yml.
 #
 # Usage :
-#   ansible-playbook -i ../terraform/clusters/<org>/ansible-inventory/inventory-<org>.ini \
+#   ansible-playbook -i inventory-<org>.ini \
 #     -e cluster_org=<org> playbooks/01-base.yml
 - name: Préparation système de base (RKE2 prérequis)
   hosts: all

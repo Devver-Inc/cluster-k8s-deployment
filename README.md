@@ -21,7 +21,7 @@ concernée par le push :
    pas un simple diff de commits) : `create-cluster` (nouveau dossier, une
    fois les vrais secrets saisis dans Vault), `delete-cluster` (dossier
    supprimé), `add-worker`/`remove-worker` (`additional_workers_count`
-   modifié dans `values.auto.tfvars`) — `remove-worker` draine et désinscrit
+   modifié dans `cluster.tfvars`) — `remove-worker` draine et désinscrit
    proprement le node du cluster Kubernetes **avant** que Terraform ne
    détruise sa VM. Après un `create-cluster`/`add-worker` réussi, les
    playbooks Ansible (RKE2) s'enchaînent **automatiquement**, uniquement sur
@@ -58,14 +58,17 @@ Voir [`terraform/DEPLOY.md`](terraform/DEPLOY.md) et
 ├── terraform/
 │   ├── README.md            # documentation technique détaillée (le "pourquoi")
 │   ├── DEPLOY.md            # procédure pas-à-pas, manuelle ET pipeline (le "comment")
-│   ├── ip-plan.auto.tfvars  # plage IP globale + registre des organisations
+│   ├── backend.hcl          # backend B2 commun (verrou du state)
+│   ├── network.tfvars       # plage IP commune
 │   ├── login.sh             # helper d'authentification Vault pour l'usage local
+│   ├── stack/                # code Terraform commun à tous les clusters
 │   ├── module/               # module Terraform réutilisable (VMs RKE2, allocation IP, inventaire Ansible)
 │   ├── vault/                # structure Vault (mount, policies, secrets par org) en Terraform
 │   ├── clusters/
-│   │   ├── _template/          # dossier à copier pour créer une nouvelle organisation
-│   │   └── <org>/               # un dossier par organisation, state Terraform + inventaire Ansible
-│   └── scripts/               # scripts utilisés par la pipeline CI
+│   │   ├── README.md           # créer, modifier, supprimer un cluster
+│   │   ├── _template/          # modèle du fichier de cluster
+│   │   └── <org>-<env>/        # UN fichier par cluster : cluster.tfvars
+│   └── scripts/               # cluster-tf.sh (point d'entrée Terraform), new-cluster.sh, scripts de la pipeline
 └── ansible/                  # playbooks d'installation RKE2 (voir ansible/README.md)
 ```
 
@@ -75,10 +78,9 @@ Voir [`terraform/DEPLOY.md`](terraform/DEPLOY.md) et
   chaque mécanisme existe) → [`terraform/README.md`](terraform/README.md).
 - **Déployer un cluster** (procédure manuelle pas-à-pas, ou setup de la
   pipeline CI) → [`terraform/DEPLOY.md`](terraform/DEPLOY.md).
-- **Ajouter une nouvelle organisation** → copier
-  [`terraform/clusters/_template/`](terraform/clusters/_template/) (voir son
-  propre README), puis suivre [`terraform/DEPLOY.md`](terraform/DEPLOY.md) —
-  manuellement ou en laissant la pipeline CI tout enchaîner.
+- **Créer, modifier ou supprimer un cluster** →
+  [`terraform/clusters/README.md`](terraform/clusters/README.md) :
+  `terraform/scripts/new-cluster.sh <org>-<env>`, un seul fichier à relire.
 
 ## Principes de conception
 

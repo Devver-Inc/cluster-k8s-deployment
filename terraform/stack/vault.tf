@@ -11,7 +11,7 @@ data "vault_kv_secret_v2" "proxmox" {
 # écrire, donc aucune de ces valeurs n'atterrit dans son state.
 data "vault_kv_secret_v2" "cluster_secrets" {
   mount = "devver-infra-deployment"
-  name  = "${var.org}/${var.env}"
+  name  = "${local.org}/${local.env}"
 }
 
 # devver-infra-deployment/shared/cloudflare : token API (DNS de la zone

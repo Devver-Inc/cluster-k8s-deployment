@@ -1,7 +1,6 @@
 locals {
-  # subnet_index lu depuis le registre centralisé org_subnet_index (ip-plan.auto.tfvars) —
-  # jamais saisi en dur par cluster, impossible d'oublier de l'incrémenter puisqu'il n'y a
-  # qu'un seul endroit où il est écrit.
+  # subnet_index : saisi dans clusters/<cluster>/cluster.tfvars, unicité entre
+  # clusters vérifiée par scripts/check-clusters.sh (detect et CI).
   subnet_index = var.org_subnet_index[var.org]
 
   # Sous-plage dérivée de subnet_index — aucune borne saisie à la main par org.
@@ -50,13 +49,13 @@ locals {
 check "nodes_fit_in_subnet" {
   assert {
     condition     = local.last_node_octet < local.subnet_end
-    error_message = "Les workers (${var.additional_workers_count}, à partir de la ${local.control_plane_slots + 1}e IP) débordent sur l'IP MetalLB réservée en fin de sous-plage (.${local.subnet_end}) — réduire additional_workers_count ou augmenter subnet_size dans ip-plan.auto.tfvars."
+    error_message = "Les workers (${var.additional_workers_count}, à partir de la ${local.control_plane_slots + 1}e IP) débordent sur l'IP MetalLB réservée en fin de sous-plage (.${local.subnet_end}) — réduire additional_workers_count ou augmenter subnet_size dans network.tfvars."
   }
 }
 
 check "subnet_within_global_range" {
   assert {
     condition     = local.subnet_end <= var.network_range_end
-    error_message = "La sous-plage de l'org '${var.org}' (jusqu'à .${local.subnet_end}) déborde de la plage globale (jusqu'à .${var.network_range_end}) — vérifier subnet_index/subnet_size dans ip-plan.auto.tfvars."
+    error_message = "La sous-plage de l'org '${var.org}' (jusqu'à .${local.subnet_end}) déborde de la plage globale (jusqu'à .${var.network_range_end}) — vérifier subnet_index (cluster.tfvars) et subnet_size (network.tfvars)."
   }
 }

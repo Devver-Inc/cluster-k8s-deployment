@@ -14,8 +14,10 @@
 # - orgs_to_plan : candidates pour un terraform plan, union de :
 #     - dossiers terraform/clusters/<org>/ apparus dans ce push (présents
 #       après, absents avant) ;
-#     - orgs présentes aux deux commits dont un fichier .tf ou
-#       values.auto.tfvars a changé.
+#     - orgs présentes aux deux commits dont le cluster.tfvars a changé ;
+#     - TOUTES les orgs présentes si le code commun a changé
+#       (terraform/stack/, terraform/module/, terraform/network.tfvars) :
+#       le plan dira pour chacune s'il y a quelque chose à faire.
 #   Le job appelant doit ensuite lancer detect-cluster-plan.sh pour CHACUNE
 #   de ces orgs afin de confirmer l'action réelle (create-cluster,
 #   add-worker, remove-worker, ou aucune si le plan ne révèle rien — ex: un
@@ -62,11 +64,17 @@ orgs_after=$(git ls-tree -d --name-only "${after_sha}" -- terraform/clusters/ 2>
 
 appeared=$(comm -13 <(printf '%s\n' "${orgs_before}") <(printf '%s\n' "${orgs_after}") | grep -v '^$' || true)
 
-changed_files=$(git diff --name-only "${before_sha}" "${after_sha}" -- 'terraform/clusters/*' 2>/dev/null || true)
+changed_files=$(git diff --name-only "${before_sha}" "${after_sha}" -- \
+  'terraform/clusters/*' 'terraform/stack/*' 'terraform/module/*' 'terraform/network.tfvars' 2>/dev/null || true)
 orgs_with_changed_files=$(printf '%s\n' "${changed_files}" \
-  | grep -E '\.tf$|values\.auto\.tfvars$' \
+  | grep -E '^terraform/clusters/[^/]+/cluster\.tfvars$' \
   | sed -E 's#^terraform/clusters/([^/]+)/.*#\1#' \
   | grep -v '^_template$' | grep -v '^$' | sort -u || true)
+
+# Code commun modifié : chaque cluster est candidat.
+if printf '%s\n' "${changed_files}" | grep -qE '^terraform/(stack/|module/|network\.tfvars$)'; then
+  orgs_with_changed_files="${orgs_after}"
+fi
 
 # Une org supprimée (dossier disparu, voir orgs_delete ci-dessus) peut
 # apparaître ici à tort : git diff liste aussi les fichiers .tf/tfvars

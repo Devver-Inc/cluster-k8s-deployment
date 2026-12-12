@@ -56,7 +56,7 @@
         fail_msg: >-
           Cluster '{{ cluster_org }}' : format <org>-<env> et variables d'inventaire
           cluster_domain / nfs_server / nfs_share / metallb_ip requis (template de
-          cluster à jour : terraform/clusters/_template).
+          cluster à jour : terraform/clusters/_template/cluster.tfvars).
         quiet: true
 
     - name: Kubeconfig temporaire
@@ -303,7 +303,7 @@
                   L'Application racine ne charge pas le chart argocd/ du repo kubernetes
                   (révision {{ cl.kubernetes_git_revision | default('main') }}) :
                   {{ _root_err.stdout | default('état ' ~ _root_sync.stdout) }}.
-                  Vérifier kubernetes_git_revision dans terraform/clusters/{{ cluster_org }}/values.auto.tfvars.
+                  Vérifier kubernetes_git_revision dans terraform/clusters/{{ cluster_org }}/cluster.tfvars.
 
         # --- 5. Token du backend -> Vault -----------------------------------------
         - name: Lire backend/ dans Vault

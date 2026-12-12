@@ -14,7 +14,7 @@
 # 2. Écrit auth/k8s-<org>-<env>/config (URL API + CA RKE2 + JWT reviewer).
 #
 # Usage :
-#   ansible-playbook -i ../terraform/clusters/<org>-<env>/ansible-inventory/inventory-<org>-<env>.ini \
+#   ansible-playbook -i inventory-<org>-<env>.ini \
 #     -e cluster_org=<org>-<env> playbooks/05-vault-k8s.yml
 
 - name: Brancher le cluster sur Vault (auth Kubernetes)

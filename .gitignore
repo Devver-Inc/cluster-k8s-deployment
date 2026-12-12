@@ -5,3 +5,13 @@ ansible/.ssh_key_*
 # Kubeconfig temporaire écrit par ansible/fetch-kubeconfig.sh — même
 # principe (jamais committé, trap EXIT en fin de run).
 ansible/.kubeconfig_*
+
+# Inventaire Ansible relu depuis le state par scripts/cluster-tf.sh <cluster>
+# inventory (jamais committé : la pipeline ne pousse plus rien).
+ansible/inventory-*.ini
+
+# Répertoires .terraform par cluster (TF_DATA_DIR de scripts/cluster-tf.sh),
+# plans sauvegardés en local.
+terraform/.terraform-data/
+terraform/stack/.terraform/
+*.tfplan

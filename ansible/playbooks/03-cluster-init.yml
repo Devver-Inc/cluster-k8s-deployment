@@ -8,7 +8,7 @@
 # migration future vers un load-balancer devant les masters).
 #
 # Usage :
-#   ansible-playbook -i ../terraform/clusters/<org>/ansible-inventory/inventory-<org>.ini \
+#   ansible-playbook -i inventory-<org>.ini \
 #     -e cluster_org=<org> playbooks/03-cluster-init.yml
 
 - name: Initialiser le premier master RKE2

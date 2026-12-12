@@ -17,7 +17,7 @@ export AWS_ACCESS_KEY_ID=...    # clés B2
 export AWS_SECRET_ACCESS_KEY=...
 
 terraform init -backend-config=backend.hcl
-Avant l'apply, vérifie que backend.hcl a bien tes vraies valeurs de bucket/region/endpoint B2 (les mêmes que dans clusters/prod/backend.hcl) — dis-moi si ce n'est pas encore rempli, je le fais avec toi.
+Avant l'apply, vérifie que backend.hcl a bien tes vraies valeurs de bucket/region/endpoint B2 (les mêmes que dans terraform/backend.hcl) — dis-moi si ce n'est pas encore rempli, je le fais avec toi.
 
 
 terraform apply -var='orgs=["prod"]'
