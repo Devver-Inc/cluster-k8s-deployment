@@ -1,9 +1,10 @@
 # Ansible — installation RKE2
 
-Cinq playbooks indépendants qui amènent les VMs provisionnées par
-Terraform jusqu'à un cluster RKE2 fonctionnel branché sur Vault, et retirent
-proprement un node avant qu'il ne soit détruit. Cible : Rocky Linux 9 (template Terraform
-actuel).
+Huit playbooks qui préparent les secrets d'un cluster, amènent les VMs
+provisionnées par Terraform jusqu'à un cluster RKE2 branché sur Vault et
+géré par ArgoCD, publient ses routes sur le reverse proxy frontal, et
+retirent proprement un node avant sa destruction. Cible : Rocky Linux 10
+(template `tpl-rocky10-cloudinit`).
 
 ## Prérequis
 
@@ -60,7 +61,12 @@ ansible-playbook -i "$INV" -e cluster_org=<org> -e ansible_ssh_private_key_file=
 ansible-playbook -i "$INV" -e cluster_org=<org> -e ansible_ssh_private_key_file="$KEY_PATH" playbooks/03-cluster-init.yml
 # clusters <org>-<prod|staging|dev> uniquement :
 ansible-playbook -i "$INV" -e cluster_org=<org> -e ansible_ssh_private_key_file="$KEY_PATH" playbooks/05-vault-k8s.yml
+ansible-playbook -i "$INV" -e cluster_org=<org> -e ansible_ssh_private_key_file="$KEY_PATH" playbooks/06-argocd-bootstrap.yml
+ansible-playbook -i "$INV" -e cluster_org=<org> -e ansible_ssh_private_key_file="$KEY_PATH" playbooks/07-frontal-routes.yml
 ```
+
+`05-vault-seed.yml` se lance avant la création des VMs, sur le contrôleur
+seul (`-i localhost, -c local -e cluster_org=<org>`) : voir plus bas.
 
 ## Ce que fait chaque playbook
 
@@ -248,29 +254,18 @@ après, via `sudo chown -R` (prérequis sudoers documenté dans
 
 ## Pipeline CI
 
-Ansible n'a pas de workflow dédié — il est entièrement intégré au workflow
-unique [`provision-cluster.yml`](../.github/workflows/provision-cluster.yml)
-(« **Provision cluster** » dans l'onglet Actions, qui gère aussi la
-structure Vault et l'infra Proxmox), déclenché par push sur
-`terraform/clusters/**`, `ansible/**` ou `runner-images/ansible/**`.
+Ansible n'a pas de workflow dédié : il est intégré à
+[`provision-cluster.yml`](../.github/workflows/provision-cluster.yml), et
+toujours limité au cluster concerné, jamais à tous les clusters :
 
-Après un `terraform apply` réussi pour **create-cluster** ou **add-worker**,
-le job `configure` s'enchaîne **automatiquement** (`needs:` sur le job
-Terraform correspondant) et applique les 3 playbooks
-(`01-base.yml`/`02-dependencies.yml`/`03-cluster-init.yml`) — mais
-**uniquement sur l'org concernée par ce push**, jamais sur tous les clusters
-existants (contrairement à l'ancien workflow séparé, qui reconfigurait
-systématiquement toutes les orgs à chaque modification sous `ansible/`).
-Accepté sans confirmation manuelle parce que les playbooks sont
-**idempotents** : les rejouer sur un cluster déjà configuré ne doit rien
-casser — c'est d'ailleurs ce qui se produit naturellement si `ansible/**`
-change seul (sans modification Terraform) : tant qu'aucune org n'a de
-`create-cluster`/`add-worker` détecté pour ce push, le job `configure` ne se
-déclenche sur aucune org (il n'y a alors rien à reconfigurer automatiquement
-— relancer manuellement en local, voir ci-dessus, ou via
-`workflow_dispatch`).
+| Job | Playbooks | Quand |
+|---|---|---|
+| `prepare-secrets` | `05-vault-seed` | `action=create`, avant Terraform |
+| `configure` | 01, 02, 03, puis 05-vault-k8s, 06, 07 | après `create-cluster` ou `add-worker` réussi ; `action=configure` |
+| `configure` (argocd) | 06 seul | `action=argocd` |
+| `remove-worker` | drain, 04 (`--limit`), `kubectl delete node` | push qui baisse `additional_workers_count` |
 
-## Prochaines étapes
-
-- Déployer le CSI driver NFS (`nfs.csi.k8s.io`) une fois le cluster prêt.
-- MetalLB / allocation IP (volontairement hors périmètre ici).
+L'inventaire est relu dans le state Terraform à chaque job. Les playbooks sont
+**idempotents** : les rejouer sur un cluster en service ne doit rien casser.
+Un changement sous `ansible/` seul ne reconfigure aucun cluster
+automatiquement : lancer `action=configure` sur le cluster voulu.
