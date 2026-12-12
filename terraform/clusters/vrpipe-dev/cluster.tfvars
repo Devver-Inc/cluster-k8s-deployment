@@ -7,7 +7,7 @@
 
 subnet_index              = 1
 node_count                = 1    # control planes : 1 ou 3 (2 interdit, quorum etcd)
-additional_workers_count  = 0    # TEST : 0 -> 1 -> 0 pour add-worker / remove-worker
+additional_workers_count  = 1    # TEST : 0 -> 1 -> 0 pour add-worker / remove-worker
 control_plane_schedulable = true # cluster de test : tout sur le control plane
 tags                      = ["devver", "vrpipe", "dev"]
 
