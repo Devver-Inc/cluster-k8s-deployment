@@ -1,20 +1,16 @@
 # Déployer un cluster — guide de A à Z
 
-Procédure complète pour déployer un premier cluster (`prod`) depuis un Vault
-vide. Pour une org suivante, sauter aux étapes marquées **(nouvelle org)**.
-
-Ce guide décrit la procédure **manuelle** (debug/test local). En usage normal,
-une fois la pipeline CI en place (voir [section dédiée](#via-la-pipeline-ci)
-en fin de fichier), tout se pilote par **push** sur `terraform/clusters/**` —
-le workflow `Provision cluster` détecte automatiquement l'action à mener
-selon ce qui a changé :
+Procédure complète depuis un Vault vide : amorçage (étape 0, une seule fois),
+puis structure Vault, secrets et déploiement pour chaque cluster (étapes 1
+à 3). Les étapes sont décrites à la main (debug, test local) ; en usage
+normal, la pipeline les enchaîne (voir [section dédiée](#via-la-pipeline-ci)) :
 - **créer** un cluster : `terraform/scripts/new-cluster.sh <org>-<env>`
   (un seul fichier, `terraform/clusters/<org>-<env>/cluster.tfvars`), merger
   la PR, puis lancer `action=create` — détail dans
   [`clusters/README.md`](clusters/README.md).
-- **supprimer** un cluster : supprimer le dossier soi-même (`git rm -r
-  terraform/clusters/<org>/`) et merger — le destroy complet se déclenche
-  automatiquement sur ce push (voir la section dédiée pour le détail).
+- **supprimer** un cluster : `action=destroy`, ou supprimer le dossier
+  (`git rm -r terraform/clusters/<org>-<env>/`) et merger — le destroy
+  complet se déclenche alors sur ce push (voir la section dédiée).
 - **ajouter/retirer un worker** : modifier `additional_workers_count` dans
   `cluster.tfvars` et merger — un retrait déclenche automatiquement un
   retrait propre du node (drain + désinscription Kubernetes) avant la
@@ -55,7 +51,9 @@ vault kv put devver-infra-deployment/vm_secret_template \
   ssh_private_key="CHANGE_ME"
 ```
 
-## Étape 1 — Créer la structure Vault (à chaque nouvelle org)
+## Étape 1 — Créer la structure Vault (à chaque nouveau cluster)
+
+Fait automatiquement par le push du dossier du cluster sur `main`. À la main :
 
 ```bash
 cd terraform/vault
@@ -69,15 +67,16 @@ terraform init -backend-config=backend.hcl
 # Vault. C'est arrivé en pratique (structure de prod proposée à la destruction
 # par erreur) — toujours passer par cette commande, jamais une liste en dur :
 current=$(bash ../scripts/list-vault-orgs.sh)
-new_orgs=$(printf '%s\n%s\n' "${current}" "test" | grep -v '^$' | sort -u | jq -R . | jq -s -c .)
-terraform apply -var="orgs=${new_orgs}"
+new_orgs=$(printf '%s\n%s\n' "${current}" "<org>-<env>" | grep -v '^$' | sort -u | jq -R . | jq -s -c .)
+terraform plan -var="orgs=${new_orgs}" -out=/tmp/vault.tfplan   # rien ne doit être détruit
+terraform apply /tmp/vault.tfplan
 ```
 
 Crée : le mount KV `devver-infra-deployment`, la policy + role AppRole pour la
 nouvelle org, et clone `vm_secret_template` → `devver-infra-deployment/<org>/<env>`
 (`<org>/<env>` pour un cluster `<org>-<env>`, même découpage que
-`kubernetes-cluster/<org>/<env>` ; les anciens identifiants sans env restent
-à plat, ex : `devver-infra-deployment/prod`)
+`kubernetes-cluster/<org>/<env>` ; un ancien identifiant sans env resterait
+à plat)
 (une seule fois, jamais réécrit ensuite) — sans jamais toucher aux orgs déjà
 existantes.
 
@@ -103,17 +102,18 @@ Récupérer le `role_id` (stable) et générer un `secret_id` (à refaire à cha
 usage si expiré, TTL 1h par défaut) :
 
 ```bash
-vault read -field=role_id auth/terraform-orgs/role/terraform-prod/role-id
-vault write -f auth/terraform-orgs/role/terraform-prod/secret-id
+vault read -field=role_id auth/terraform-orgs/role/terraform-<org>-<env>/role-id
+vault write -f auth/terraform-orgs/role/terraform-<org>-<env>/secret-id
 ```
 
-## Étape 2 — Compléter les secrets de l'org (action manuelle)
+## Étape 2 — Compléter les secrets du cluster (action manuelle)
 
-Remplacer les placeholders du clone (`devver-infra-deployment/prod`) par de
-vraies valeurs — ne sera **plus jamais écrasé** par Terraform ensuite :
+Remplacer les placeholders du clone (`devver-infra-deployment/<org>/<env>`)
+par de vraies valeurs — ne sera **plus jamais écrasé** par Terraform ensuite.
+Le premier `action=create` de la pipeline liste ce qui manque :
 
 ```bash
-vault kv patch devver-infra-deployment/prod \
+vault kv patch devver-infra-deployment/<org>/<env> \
   vm_password='...' \
   ssh_private_key='...'
 ```
@@ -231,58 +231,54 @@ et 4 à la main.
 
 ## Via la pipeline CI
 
-Un seul workflow, [`provision-cluster.yml`](../.github/workflows/provision-cluster.yml)
-(« **Provision cluster** » dans l'onglet Actions), piloté par **push** —
-l'admin modifie le code (crée/supprime un dossier
-`terraform/clusters/<org>/`, change `additional_workers_count`) et pousse,
-le pipeline déduit l'action à mener. Déclenché automatiquement sur
-`terraform/clusters/**`, `ansible/**` ou `runner-images/ansible/**`. Le job
-`detect` enchaîne, pour chaque org concernée par le push :
+Deux workflows :
 
-1. **Structure Vault** — compare l'état du repo à l'état **réel** de Vault,
-   et crée automatiquement la structure Vault de toute org présente dans le
-   repo mais pas encore dans Vault — en **ajoutant** uniquement ces orgs à
-   l'état réel de Vault, jamais en recalculant la liste complète depuis un
-   scan du repo (ça a réellement failli supprimer la structure Vault de
-   `prod` avec l'ancien mécanisme — éliminé structurellement ici, aucune org
-   déjà connue de Vault ne peut disparaître via ce chemin). Fait **avant**
-   le `terraform plan` par org ci-dessous, pour qu'une org tout juste créée
-   ait déjà sa structure Vault au moment du plan (sinon le plan échouerait
-   faute de credentials).
-2. **Action réelle** — confirmée par un vrai `terraform plan` par org
-   candidate (pas un simple diff de commits — fiable et idempotent par
-   construction, voir note plus bas) : l'une de 4 actions, chacune son
-   propre job : `create-cluster`, `delete-cluster`, `add-worker`,
-   `remove-worker` (voir détail plus bas). Après un
-   `create-cluster`/`add-worker` réussi, le job `configure` enchaîne
-   **automatiquement** les playbooks Ansible — mais uniquement sur l'org
-   concernée par ce push, jamais sur tous les clusters existants (voir
-   [`ansible/README.md`](../ansible/README.md#pipeline-ci)).
+- [`ci.yml`](../.github/workflows/ci.yml) (« **CI** ») sur chaque PR vers
+  `main` et chaque push sur `main`, sur les runners de GitHub, sans aucun
+  secret : `terraform fmt -check`, `terraform validate` (`stack/`, `module/`,
+  `vault/`), `check-clusters.sh` (noms de dossiers, `subnet_index` présent,
+  dans la plage, unique), actionlint sur les workflows et shellcheck sur les
+  scripts. À rendre obligatoire par la protection de `main` (Settings >
+  Branches : checks requis `terraform` et `lint`).
+- [`provision-cluster.yml`](../.github/workflows/provision-cluster.yml)
+  (« **Provision cluster** »), sur le runner self-hosted, qui agit sur
+  l'infrastructure.
 
-La détection `create-cluster`/`add-worker`/`remove-worker` lit l'état **réel**
-(`terraform plan`) plutôt qu'un diff entre deux commits consécutifs — même
-leçon que celle déjà tirée sur l'ancien `detect-org-change.sh` : un diff à 2
-commits peut rater un delta si un run échoue entre deux push, ou si
-plusieurs push s'enchaînent rapidement. Une présélection légère (diff de
-commit, sur quels fichiers ont changé) réduit juste le nombre d'orgs à
-planifier à chaque run, sans jamais décider seule d'une action.
+**Au push sur `main`**, quand `terraform/clusters/**`, `terraform/stack/**`,
+`terraform/module/**`, `terraform/network.tfvars`, `terraform/scripts/**`,
+`ansible/**` ou le workflow lui-même changent, le job `detect` :
 
-La structure Vault créée automatiquement contient encore les placeholders du
-template (`vm_password=CHANGE_ME`, etc.) — `create-cluster` peut se
-déclencher dans la foulée sur le même push dès que la structure existe, mais
-échouera proprement (credentials VM invalides) tant que les vrais secrets
-n'ont pas été saisis dans Vault (Étape 2 ci-dessus). Comme la saisie des
-secrets se fait directement dans Vault (jamais via un commit git), aucun
-push ne se reproduit automatiquement pour redéclencher `create-cluster` une
-fois les secrets prêts — reprendre se fait via `workflow_dispatch` (input
-`org`), seul déclenchement manuel explicite de ce workflow, utilisé
-uniquement pour ce cas précis (jamais pour delete/add/remove).
+1. **Structure Vault** — compare le repo à l'état **réel** de Vault et crée
+   la structure de tout cluster présent dans le repo mais pas encore dans
+   Vault, en **ajoutant** ce cluster à la liste réelle, jamais en la
+   recalculant depuis le repo (l'ancien mécanisme a failli supprimer une
+   structure existante ainsi).
+2. **Action réelle** — un `terraform plan` par cluster candidat (cluster dont
+   le `cluster.tfvars` a changé ; tous si le code commun a changé) décide de
+   l'action : `add-worker`, `remove-worker`, `delete-cluster` (dossier
+   disparu), ou rien. **Un push ne crée jamais de VM** : la création et les
+   mises à jour sur place passent par `action=create`. Après un
+   `add-worker`, le job `configure` rejoue Ansible sur ce cluster seulement.
+
+La décision lit l'état réel plutôt qu'un diff entre deux commits : un diff
+peut rater un changement si un run échoue entre deux push, ou si plusieurs
+push s'enchaînent. Le diff ne sert qu'à choisir les clusters à planifier.
+
+**En lancement manuel** (`workflow_dispatch`, voir
+[Relancer une action à la main](#relancer-une-action-à-la-main)) : `plan`,
+`create`, `configure`, `argocd`, `destroy`, sur `main` ou sur une branche de
+test.
 
 ### Prérequis logiciels sur le runner self-hosted
 
 À installer une fois sur la machine qui héberge le runner (pas géré par les
 workflows eux-mêmes) :
-- **`terraform`** — exécute les `plan`/`apply`/`destroy`.
+- **`curl`, `python3`, `sha256sum`** — l'action locale
+  [`setup-terraform`](../.github/actions/setup-terraform/action.yml) télécharge
+  Terraform (version `TF_VERSION` du workflow), vérifie sa somme SHA-256 et
+  l'extrait avec Python (le runner n'a pas `unzip`, dont l'action officielle
+  de HashiCorp a besoin). `TF_VERSION` et `TERRAFORM_VERSION` de
+  `runner-images/ansible/Dockerfile` doivent rester égales.
 - **`jq`** — utilisé par `terraform/scripts/list-orgs.sh` et
   `terraform/scripts/list-vault-orgs.sh` pour parser/générer du JSON.
 - **`vault`** (CLI) — utilisé par `terraform/scripts/list-vault-orgs.sh` pour
@@ -339,8 +335,8 @@ orgs, car GitHub Actions ne permet pas de référencer un secret par un nom
 construit dynamiquement (voir justification dans `terraform/README.md`).
 Portée quasi-admin (gère `vault/` en écriture, lit toutes les orgs) : à
 traiter avec la même prudence qu'un token root, protégé par le fait qu'il ne
-tourne que sur le runner self-hosted et par le déclenchement manuel explicite
-requis avant toute action sensible.
+tourne que sur le runner self-hosted et seulement pour des workflows
+mergés sur `main` ou lancés à la main.
 
 Sa policy et son role sont définis comme n'importe quelle autre resource de
 `vault/main.tf` (`vault_policy.ci`, `vault_approle_auth_backend_role.ci`) —
@@ -371,29 +367,21 @@ vault write -f auth/terraform-orgs/role/terraform-ci/secret-id
 
 ### Ce que fait le workflow selon le cas
 
-**Ajout d'un dossier `clusters/<org>/`** :
-Le push déclenche `provision-cluster.yml` : dans le job `detect`, l'étape
-Vault repère que `<org>` n'a pas encore de structure Vault et la crée
-automatiquement (uniquement pour cette org, sans toucher aux autres), avant
-même le `terraform plan`. `create-cluster` échoue ensuite à ce stade
-(secrets encore à leurs placeholders `CHANGE_ME`).
+**Ajout d'un dossier `clusters/<org>-<env>/`** : le push sur `main` crée
+seulement la structure Vault du cluster (rien d'autre, aucune VM).
 
-Saisir les vrais secrets se fait **directement dans Vault** (UI ou CLI),
-jamais via un commit git — aucun push ne se reproduit donc automatiquement
-pour redéclencher `create-cluster` une fois les secrets prêts. Deux options
-pour relancer :
-- Pousser un commit (même trivial) touchant `terraform/clusters/<org>/`.
 > **Création d'un cluster entièrement par la pipeline (2 lancements)** :
 > 0. prérequis : le partage NFS du cluster existe sur le NAS (`nfs_share`,
->    accès réservé aux IP du cluster, squash « Aucun mappage », mêmes
->    permissions que la prod) ; les secrets communs sont saisis une
+>    accès réservé aux IP du cluster, squash « Aucun mappage », voir
+>    [`clusters/README.md`](clusters/README.md)) ; les secrets communs sont saisis une
 >    fois pour toutes dans `devver-infra-deployment/shared/` (`ghcr`,
 >    `github`, `cloudflare`, `argocd-repos`, `traefik`) ; pour la prod (`devver.app`),
 >    l'ancien enregistrement Cloudflare `devver.app` est supprimé (Terraform
 >    crée `<domaine>` et `*.<domaine>` à la création du cluster) ;
 >    reverse proxy frontal (routes créées par le playbook 07, voir plus bas) ;
-> 1. pousser `terraform/clusters/<org>-<env>/` sur la branche, puis
->    `workflow_dispatch` (input `org=<org>-<env>`) : `detect` crée la
+> 1. merger `terraform/clusters/<org>-<env>/` sur `main` (ou le pousser sur
+>    une branche de test), puis `workflow_dispatch` `action=create`
+>    (input `org=<org>-<env>`) : `detect` crée la
 >    structure Vault, `prepare-secrets` initialise tous les secrets du
 >    cluster (générés, copies des communs) puis **s'arrête** (warning listant
 >    ce qui manque, aucune VM créée) ;
@@ -403,10 +391,6 @@ pour relancer :
 >
 > Ce garde-fou est indispensable : avec `ignore_changes` sur le compte
 > cloud-init, des VMs créées sans clé SSH ne seraient plus jamais corrigées.
-
-- Ou lancer **manuellement** `provision-cluster.yml` en `workflow_dispatch`
-  (**Actions > Provision cluster > Run workflow**, input `org`, action
-  `create`). Voir ci-dessous pour les autres actions.
 
 ### Relancer une action à la main
 
@@ -484,16 +468,12 @@ déclenché tout ça.
   **master** (`node_count` modifié plutôt que `additional_workers_count`) —
   intervention manuelle requise dans ce cas.
 
-**Création initiale d'un cluster** (après le premier `create-cluster` réussi,
-secrets valides) : même enchaînement automatique — le job `configure`
-démarre dès que `create-cluster` a réussi, applique les 3 playbooks sur
-cette org uniquement.
+**Création d'un cluster** (`action=create`, secrets valides) : le job
+`configure` démarre dès que `create-cluster` a réussi et applique les
+playbooks 01 à 07 sur ce cluster uniquement.
 
-> **Permission requise** : les commits automatiques (inventaire Ansible
-> régénéré) utilisent le `GITHUB_TOKEN` par défaut du job pour pousser sur
-> `main`. Vérifier que les Actions du repo ont la permission d'écriture
-> (Settings > Actions > General > Workflow permissions > **Read and write
-> permissions**), sinon ces steps échouent avec une erreur d'autorisation.
+Le workflow n'a besoin que de droits en lecture sur le repo
+(`permissions: contents: read, packages: read`) : il ne pousse rien.
 
 
 ## Reverse proxy frontal (Traefik Manager)
