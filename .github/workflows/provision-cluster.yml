@@ -170,10 +170,9 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: ./.github/actions/setup-terraform
         with:
-          terraform_version: ${{ env.TF_VERSION }}
-          terraform_wrapper: false
+          version: ${{ env.TF_VERSION }}
 
       # Noms de dossier, fichier unique, subnet_index unique : avant toute
       # action, sinon deux clusters pourraient recevoir les mêmes IP.
@@ -473,10 +472,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: ./.github/actions/setup-terraform
         with:
-          terraform_version: ${{ env.TF_VERSION }}
-          terraform_wrapper: false
+          version: ${{ env.TF_VERSION }}
 
       # Un seul AppRole terraform-ci pour toutes les orgs (voir terraform/README.md) —
       # le chemin Vault interrogé s'adapte dynamiquement à l'org à la place.
@@ -527,10 +525,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: ./.github/actions/setup-terraform
         with:
-          terraform_version: ${{ env.TF_VERSION }}
-          terraform_wrapper: false
+          version: ${{ env.TF_VERSION }}
 
       - name: Vault auth + fetch B2 credentials
         uses: hashicorp/vault-action@v3
@@ -952,10 +949,9 @@ jobs:
           [[ -f "terraform/clusters/${org}/cluster.tfvars" ]] \
             || { echo "terraform/clusters/${org}/cluster.tfvars introuvable même dans le dossier restauré." >&2; exit 1; }
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: ./.github/actions/setup-terraform
         with:
-          terraform_version: ${{ env.TF_VERSION }}
-          terraform_wrapper: false
+          version: ${{ env.TF_VERSION }}
 
       - name: Vault auth + fetch B2 credentials
         uses: hashicorp/vault-action@v3
@@ -1016,10 +1012,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: ./.github/actions/setup-terraform
         with:
-          terraform_version: ${{ env.TF_VERSION }}
-          terraform_wrapper: false
+          version: ${{ env.TF_VERSION }}
 
       - name: Vault auth + fetch B2 credentials
         uses: hashicorp/vault-action@v3
