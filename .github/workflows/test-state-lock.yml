@@ -1,0 +1,82 @@
+name: "TEST verrou du state B2"
+
+# TEST de la PR pipeline — À RETIRER avant le merge. Vérifie que B2 accepte
+# le verrou use_lockfile (écritures conditionnelles) : un premier apply garde
+# le verrou 45 s, un second plan lancé pendant ce temps doit échouer avec
+# « Error acquiring the state lock ». State jetable : tests/lock-test.tfstate.
+on:
+  push:
+    branches: [victor/pipeline-robuste]
+    paths: [".github/workflows/test-state-lock.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  lock:
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.15.9"
+          terraform_wrapper: false
+
+      - name: Vault auth + fetch B2 credentials
+        uses: hashicorp/vault-action@v3
+        with:
+          url: ${{ vars.VAULT_ADDR }}
+          method: approle
+          path: terraform-orgs
+          roleId: ${{ secrets.VAULT_CI_ROLE_ID }}
+          secretId: ${{ secrets.VAULT_CI_SECRET_ID }}
+          secrets: |
+            devver-infra-deployment/data/s3-backend key_id | AWS_ACCESS_KEY_ID ;
+            devver-infra-deployment/data/s3-backend application_key | AWS_SECRET_ACCESS_KEY
+
+      - name: Deux runs concurrents sur le même state
+        run: |
+          set -uo pipefail
+          d="${RUNNER_TEMP}/lock-test"; rm -rf "$d"; mkdir -p "$d"; cd "$d"
+          cat > main.tf <<'TF'
+          terraform {
+            backend "s3" {}
+          }
+          resource "terraform_data" "hold" {
+            triggers_replace = timestamp()
+            provisioner "local-exec" {
+              command = "sleep 45"
+            }
+          }
+          TF
+          terraform init -input=false \
+            -backend-config="${GITHUB_WORKSPACE}/terraform/backend.hcl" \
+            -backend-config="key=tests/lock-test.tfstate"
+
+          terraform apply -auto-approve -input=false > first.log 2>&1 &
+          first=$!
+          sleep 15
+          echo "--- second plan, pendant que le premier apply tient le verrou"
+          if terraform plan -input=false -lock-timeout=0s > second.log 2>&1; then
+            cat second.log
+            echo "::error::Le second plan est passé : le verrou ne bloque PAS sur B2."
+            result=1
+          elif grep -q "Error acquiring the state lock" second.log; then
+            grep -A8 "Error acquiring the state lock" second.log
+            echo "::notice::Verrou OK : le second run est refusé pendant le premier."
+            result=0
+          else
+            cat second.log
+            echo "::error::Le second plan a échoué pour une autre raison que le verrou."
+            result=1
+          fi
+          wait "${first}"; first_rc=$?
+          echo "--- premier apply (rc=${first_rc})"; tail -5 first.log
+          echo "--- le verrou est bien relâché après le premier apply"
+          terraform plan -input=false -lock-timeout=0s > third.log 2>&1 \
+            && echo "::notice::Verrou relâché OK." \
+            || { cat third.log; echo "::error::Verrou NON relâché après l'apply."; result=1; }
+          terraform destroy -auto-approve -input=false > /dev/null 2>&1 || true
+          [[ ${first_rc} -eq 0 ]] || result=1
+          exit "${result}"
