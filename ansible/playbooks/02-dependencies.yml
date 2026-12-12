@@ -4,7 +4,7 @@
 # 03-cluster-init.yml). Cible tous les noeuds. À lancer après 01-base.yml.
 #
 # Usage :
-#   ansible-playbook -i ../terraform/clusters/<org>/ansible-inventory/inventory-<org>.ini \
+#   ansible-playbook -i inventory-<org>.ini \
 #     -e cluster_org=<org> playbooks/02-dependencies.yml
 - name: Dépendances + installation RKE2
   hosts: all

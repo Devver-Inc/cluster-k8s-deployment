@@ -1,0 +1,32 @@
+name: "Terraform épinglé"
+description: >-
+  Installe la version demandée de Terraform (somme SHA256 vérifiée), en cache
+  dans le tool cache du runner. Remplace hashicorp/setup-terraform, qui exige
+  unzip, absent du runner auto-hébergé : l'archive est extraite avec Python.
+inputs:
+  version:
+    description: "Version de Terraform (ex. 1.15.9)"
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TF_V: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        dir="${RUNNER_TOOL_CACHE:-${RUNNER_TEMP}}/terraform/${TF_V}"
+        if [[ ! -x "${dir}/terraform" ]]; then
+          base="https://releases.hashicorp.com/terraform/${TF_V}"
+          zip="terraform_${TF_V}_linux_amd64.zip"
+          tmp="$(mktemp -d)"
+          curl -fsSL -o "${tmp}/${zip}" "${base}/${zip}"
+          curl -fsSL -o "${tmp}/SHA256SUMS" "${base}/terraform_${TF_V}_SHA256SUMS"
+          (cd "${tmp}" && grep " ${zip}\$" SHA256SUMS | sha256sum -c -)
+          mkdir -p "${dir}"
+          python3 -m zipfile -e "${tmp}/${zip}" "${dir}"
+          chmod +x "${dir}/terraform"
+          rm -rf "${tmp}"
+        fi
+        echo "${dir}" >> "${GITHUB_PATH}"
+        "${dir}/terraform" version

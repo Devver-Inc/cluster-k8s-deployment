@@ -1,18 +1,12 @@
-# Template de cluster — copier ce dossier vers clusters/<org>-<env>/, puis :
-# 1. Remplacer REPLACE_ME_ORG / REPLACE_ME_ENV (ici et backend.hcl) par le vrai nom d'org et l'env.
-# 2. Ajouter <org>-<env> à org_subnet_index dans ../../ip-plan.auto.tfvars (prochain index libre).
-# 3. Recréer le symlink : ln -s ../../ip-plan.auto.tfvars ip-plan.auto.tfvars
-# 4. Ajuster node_count/tags/ressources ci-dessous selon le besoin réel du cluster.
-# subnet_index n'est PAS défini ici : lu automatiquement depuis org_subnet_index["<org>-<env>"].
-#
-# Le nom du dossier DOIT être "<org>-<env>" : c'est l'identifiant de cluster
-# utilisé par la CI (scripts/list-orgs.sh), les noms de VM, devver-infra-deployment/<org>-<env>
-# et la structure Vault Kubernetes (terraform/vault/k8s-secrets.tf).
+# Modèle de cluster : SEUL fichier à écrire pour un nouveau cluster.
+# Le plus simple : terraform/scripts/new-cluster.sh <org>-<env> (copie ce
+# fichier et choisit le prochain subnet_index libre). Le nom du dossier
+# clusters/<org>-<env>/ donne l'identifiant du cluster : org et env en sont
+# déduits (env = prod, staging ou dev). Voir clusters/README.md.
 
-org                      = "REPLACE_ME_ORG"
-env                      = "REPLACE_ME_ENV" # prod | staging | dev
-node_count               = 1                # control planes : 1 ou 3 (2 interdit, quorum etcd)
-additional_workers_count = 2                # workers (applications). 0 seulement avec control_plane_schedulable = true
+subnet_index             = -1 # REMPLACÉ par new-cluster.sh : prochain index libre
+node_count               = 1  # control planes : 1 ou 3 (2 interdit, quorum etcd)
+additional_workers_count = 2  # workers (applications). 0 seulement avec control_plane_schedulable = true
 # control_plane_schedulable = true # cluster de test sans worker : tout sur le control plane
 tags = ["devver", "REPLACE_ME_ORG", "REPLACE_ME_ENV"]
 

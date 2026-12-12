@@ -8,13 +8,15 @@ une fois la pipeline CI en place (voir [section dédiée](#via-la-pipeline-ci)
 en fin de fichier), tout se pilote par **push** sur `terraform/clusters/**` —
 le workflow `Provision cluster` détecte automatiquement l'action à mener
 selon ce qui a changé :
-- **créer** un cluster : créer un dossier `terraform/clusters/<org>/` et
-  merger la PR.
+- **créer** un cluster : `terraform/scripts/new-cluster.sh <org>-<env>`
+  (un seul fichier, `terraform/clusters/<org>-<env>/cluster.tfvars`), merger
+  la PR, puis lancer `action=create` — détail dans
+  [`clusters/README.md`](clusters/README.md).
 - **supprimer** un cluster : supprimer le dossier soi-même (`git rm -r
   terraform/clusters/<org>/`) et merger — le destroy complet se déclenche
   automatiquement sur ce push (voir la section dédiée pour le détail).
 - **ajouter/retirer un worker** : modifier `additional_workers_count` dans
-  `values.auto.tfvars` et merger — un retrait déclenche automatiquement un
+  `cluster.tfvars` et merger — un retrait déclenche automatiquement un
   retrait propre du node (drain + désinscription Kubernetes) avant la
   destruction de sa VM (voir [`ansible/README.md`](../ansible/README.md#retrait-dun-worker)).
 
@@ -80,7 +82,7 @@ nouvelle org, et clone `vm_secret_template` → `devver-infra-deployment/<org>/<
 existantes.
 
 Pour un cluster nommé `<org>-<prod|staging|dev>` (format des nouveaux
-clusters, voir `clusters/_template/README.md`), le même apply crée aussi la
+clusters, voir `clusters/README.md`), le même apply crée aussi la
 structure des secrets applicatifs ([`vault/k8s-secrets.tf`](vault/k8s-secrets.tf)) :
 le mount KV `kubernetes-cluster` (une fois), l'auth Kubernetes
 `k8s-<org>-<env>`, les policies `k8s-<org>-<env>-{platform,ghcr,tenant,backend}`,
@@ -118,42 +120,36 @@ vault kv patch devver-infra-deployment/prod \
 
 ## Étape 3 — Déployer le cluster
 
-**(nouvelle org)** copier le template avant cette étape :
+**(nouveau cluster)** créer son dossier, un seul fichier :
 ```bash
-cd terraform/clusters
-cp -r _template <org> && cd <org>
-rm README.md
-# remplacer REPLACE_ME_ORG dans values.auto.tfvars et backend.hcl
+terraform/scripts/new-cluster.sh <org>-<env>   # prochain subnet_index libre
 ```
-Ajouter l'org à `org_subnet_index` dans `../../ip-plan.auto.tfvars` (index
-libre, jamais réutilisé).
 
-Puis, pour `prod` comme pour toute org :
+Puis par la pipeline (`action=create`, voir [`clusters/README.md`](clusters/README.md)),
+ou en local, mêmes commandes que la pipeline :
 
 ```bash
-cd terraform/clusters/prod
-source ../../login.sh
+source terraform/login.sh
 
 export TF_VAR_vault_role_id='<role_id étape 1>'
 export TF_VAR_vault_secret_id='<secret_id étape 1>'
 
-terraform init -backend-config=backend.hcl
-terraform plan     # vérifier : nombre de noeuds, IP, template, tags
-terraform apply
+terraform/scripts/cluster-tf.sh <cluster> init
+terraform/scripts/cluster-tf.sh <cluster> plan /tmp/<cluster>.tfplan   # nœuds, IP, template, tags
+terraform/scripts/plan-guard.sh  <cluster> /tmp/<cluster>.tfplan
+terraform/scripts/cluster-tf.sh <cluster> apply /tmp/<cluster>.tfplan
 ```
 
 ## Vérification
 
 ```bash
-terraform output metallb_ip
-cat ansible-inventory/inventory-prod.ini   # groupes [server]/[agent] peuplés
+terraform/scripts/cluster-tf.sh <cluster> output metallb_ip
+terraform/scripts/cluster-tf.sh <cluster> inventory /tmp/inventory.ini && cat /tmp/inventory.ini
 ```
 
 ## Nettoyage (si besoin)
 
-```bash
-terraform destroy
-```
+Par la pipeline : `action=destroy` (VM, DNS, routes du frontal, Vault).
 
 ## Topologie : 1 control plane + workers
 
@@ -177,7 +173,7 @@ planes (`.100` à `.102` pour l'index 0), les workers commencent à la 4e
 tout le cluster.
 
 Ce qui reste à faire pour chaque cluster ne change pas :
-- une entrée dans `org_subnet_index` (la plage actuelle permet 9 clusters au total) ;
+- un `subnet_index` libre, choisi par `new-cluster.sh` (la plage actuelle permet 9 clusters au total) ;
 - un partage NFS dédié sur le NAS ;
 - deux runs de pipeline ;
 - environ 11 certificats Let's Encrypt.
@@ -228,7 +224,7 @@ et 4 à la main.
    (`-target` sur `module.cluster.proxmox_virtual_environment_vm.mixed["master-2"]`
    et `["master-3"]`), le plan ne doit montrer que ces deux suppressions.
 5. **Redimensionner master-1, déplacer etcd et son disque système** : tailles et `etcd_disk_*`
-   dans `values.auto.tfvars`, `action=create` (mise à jour sur place, la VM
+   dans `cluster.tfvars`, `action=create` (mise à jour sur place, la VM
    redémarre), puis `action=configure` (`etcd-disk.yml` migre etcd). Coupure
    de l'API de quelques minutes. Le disque système se déplace avec
    `master_os_datastore_id` (`terraform apply`, à chaud, ~1,5 min pour 40 Go).
@@ -298,8 +294,8 @@ workflows eux-mêmes) :
   Le CLI utilise `VAULT_ADDR`/`VAULT_TOKEN` déjà exportés par
   `hashicorp/vault-action` (`exportToken: true`), pas de config supplémentaire
   à faire sur le runner au-delà de l'installation.
-- **`git`** — utilisé par le step `Remove cluster folder and push` (suppression
-  d'un cluster, voir plus bas) pour committer et pousser sur `main`.
+- **`git`** — checkout et historique (restauration du dossier d'un cluster
+  supprimé). La pipeline ne committe ni ne pousse plus rien.
 - **`docker`** — utilisé par les jobs `configure` et `remove-worker` de
   `Provision cluster` (voir `ansible/README.md`) pour builder/exécuter l'image
   `runner-images/ansible/Dockerfile` dans laquelle tourne tout le job (Ansible
@@ -419,41 +415,64 @@ en usage normal, ou une branche de test), puis :
 
 | `action` | Ce qui tourne | Quand |
 |---|---|---|
+| `plan` | `terraform plan` seul, résumé dans la page du run, rien n'est appliqué | Voir l'effet d'un changement (cluster.tfvars, code commun) avant de le merger ou de lancer `create` |
 | `create` (défaut) | Terraform (plan, garde-fou : aucune VM supprimée ni recréée, apply), puis Ansible 01 à 07 | Création d'un cluster ; mise à jour sur place d'un cluster existant (RAM, CPU, disque etcd) ; reprise après un échec Terraform |
 | `configure` | Ansible 01 à 07, sans Terraform | Échec pendant Ansible (timeout, noeud lent) ; changement dans `ansible/` à appliquer sur un cluster |
 | `argocd` | `06-argocd-bootstrap` seul | Changer la révision git de l'Application racine (`kubernetes_git_revision`) ou ses paramètres ; réinstaller la racine |
 | `destroy` | `terraform destroy`, routes du frontal, purge Vault | Supprimer un cluster sans passer par un push, ou un cluster créé depuis une branche |
 
-`configure` et `argocd` refusent un cluster dont l'inventaire Ansible n'est
-pas sur la branche choisie : il n'a jamais été créé depuis cette branche.
+`configure` et `argocd` relisent l'inventaire Ansible dans le state
+Terraform : ils échouent clairement si le cluster n'a jamais été créé.
+
+### Un run à la fois, sur un commit figé
+
+- **Un seul run à la fois** (`concurrency` du workflow), push et lancements
+  manuels confondus : un run lancé pendant un autre attend la fin du premier.
+  GitHub ne garde qu'**un** run en attente : un troisième lancé entre-temps
+  remplace le deuxième, qui est annulé (à relancer).
+- **Pas de verrou du state** : B2 refuse les écritures conditionnelles dont
+  `use_lockfile` a besoin (501 NotImplemented). La file d'attente du workflow
+  est la seule protection : **ne jamais lancer un apply en local pendant un
+  run de la pipeline**.
+- **Tous les jobs travaillent sur le commit qui a déclenché le run**, jamais
+  sur la tête de branche : un commit poussé pendant le run est pris par le
+  run suivant, pas par celui-ci. La pipeline ne pousse plus rien elle-même
+  (l'inventaire Ansible se relit depuis le state).
+- **Tout apply applique un plan sauvegardé et vérifié** (`plan-guard.sh`) :
+  jamais de VM supprimée ou recréée, sauf les workers retirés par
+  `remove-worker`, après leur drain.
+- Le **nom du run** indique l'action, le cluster et la branche (lancement
+  manuel) ou le message du commit (push).
 
 **`destroy`** : le champ `confirm` doit être exactement le nom du cluster,
 et le cluster doit être connu de Vault, sinon rien n'est lancé. Si le
 dossier existe sur la branche choisie, il sert tel quel ; sinon la pipeline
 le restaure depuis l'historique, comme pour une suppression par push. Si le
 dossier est encore sur `main` après la destruction, le retirer ensuite
-(son index du plan IP en dernier) : sinon le prochain push qui touche
+: sinon le prochain push qui touche
 `terraform/clusters/**` recrée sa structure Vault, avec des valeurs à
 remplacer, mais sans VM.
 
 La destruction **au push** (dossier retiré de `main`) reste en place.
 
-**Supprimer un cluster** — supprimer `terraform/clusters/<org>/` soi-même
-(`git rm -r terraform/clusters/<org>/`) et pousser sur `main` :
+**Supprimer un cluster** — supprimer `terraform/clusters/<org>-<env>/` soi-même
+(`git rm -r terraform/clusters/<org>-<env>/`) et pousser sur `main` :
 
 Le job `detect` repère la disparition du dossier (comparaison d'état Vault
 vs repo, pas un diff de commit — fonctionne même si la suppression date de
 plusieurs push) → job `delete-cluster` retrouve dynamiquement, via `git
 log`, le dernier commit où le dossier existait encore, en restaure
-seulement ce dossier pour pouvoir faire le `terraform destroy`, puis
+seulement ce dossier (son `cluster.tfvars`, `subnet_index` compris) pour
+pouvoir faire le `terraform destroy` avec le code commun courant, puis
 `vault-cleanup` nettoie la structure Vault de l'org. Rien d'autre à
 committer après coup — le dossier a déjà disparu dans le commit qui a
 déclenché tout ça.
 
 **Ajouter/retirer un worker** — modifier `additional_workers_count` dans
-`values.auto.tfvars` et pousser sur `main` :
+`cluster.tfvars` et pousser sur `main` :
 
-- Valeur **augmentée** → job `add-worker` : `terraform apply` ajoute
+- Valeur **augmentée** → job `add-worker` : plan sauvegardé, vérifié
+  (`plan-guard.sh` : aucune VM supprimée ni recréée), puis appliqué ; il ajoute
   directement la nouvelle VM (`for_each` sur une clé `worker-N`, aucune
   autre ressource touchée), puis le job `configure` enchaîne
   **automatiquement** les playbooks Ansible sur cette org uniquement.

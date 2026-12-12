@@ -11,54 +11,39 @@ sur Backblaze B2 et secrets dans HashiCorp Vault.
 
 ```
 terraform/
-├── ip-plan.auto.tfvars   # SEUL endroit qui définit la plage IP globale + taille des sous-plages
-├── login.sh              # à sourcer avant chaque init/apply : VAULT_ADDR + credentials B2 depuis Vault
-├── module/                # module RKE2 réutilisable (VMs, allocation IP, inventaire Ansible)
+├── backend.hcl          # backend B2 commun (bucket) ; la clé est par cluster
+├── network.tfvars       # plage IP commune + taille des sous-plages
+├── login.sh             # à sourcer avant un init/plan local : VAULT_ADDR + credentials B2
+├── stack/               # code Terraform COMMUN d'un cluster (providers, Vault, DNS, appel du module)
+├── module/              # module RKE2 (VM, allocation IP, inventaire Ansible en sortie)
 ├── clusters/
-│   ├── _template/           # dossier prêt à copier-coller pour créer un nouveau cluster
-│   ├── prod/                # un dossier racine Terraform par org, state séparé
-│   └── ...                  # copier _template/ pour chaque nouvelle org
-└── vault/                 # config Vault (KV mount, policies, AppRole, secrets par org) en Terraform
+│   ├── README.md          # créer, modifier, supprimer un cluster
+│   ├── _template/cluster.tfvars
+│   └── <org>-<env>/cluster.tfvars   # SEUL fichier par cluster
+├── scripts/             # cluster-tf.sh (point d'entrée), new-cluster.sh, check-clusters.sh, plan-guard.sh, detect-*
+└── vault/               # config Vault (KV mount, policies, AppRole, secrets par org) en Terraform
 ```
 
-Chaque `clusters/<org>/` est un root module Terraform indépendant (son propre
-`terraform init`/state sur B2), qui appelle le module partagé `../../module`.
-Pour créer un nouveau cluster, copier [`clusters/_template/`](clusters/_template/)
-(voir son propre README) plutôt que de dupliquer `prod/` à la main.
+Un cluster n'a qu'un fichier, `clusters/<org>-<env>/cluster.tfvars`. Le code
+est commun (`stack/`) ; [`scripts/cluster-tf.sh`](scripts/cluster-tf.sh)
+l'exécute pour un cluster donné : clé de state `clusters/<cluster>/terraform.tfstate`,
+variables du cluster, `cluster_id` tiré du nom du dossier, répertoire
+`.terraform` séparé. Pipeline et poste local utilisent les mêmes commandes.
+Création, modification et suppression : [`clusters/README.md`](clusters/README.md).
 
 ## Allocation IP
 
-La plage globale, la taille des sous-plages, **et le registre `subnet_index` par org**
-sont tous définis à un **seul endroit** : [`ip-plan.auto.tfvars`](ip-plan.auto.tfvars) :
+La plage commune et la taille des sous-plages sont dans
+[`network.tfvars`](network.tfvars). Chaque cluster choisit sa sous-plage par
+`subnet_index` dans son `cluster.tfvars` :
+`start = network_range_start + subnet_index × subnet_size`.
 
-```hcl
-network_base         = "192.168.45"
-network_range_start  = 100
-network_range_end    = 190
-subnet_size          = 10   # IP réservées par org
-
-org_subnet_index = {
-  prod = 0
-  # preprod = 1
-}
-```
-
-`subnet_index` n'est **plus jamais saisi dans `clusters/<org>/values.auto.tfvars`** —
-le module le lit automatiquement via `org_subnet_index[var.org]`, et dérive sa
-sous-plage : `start = network_range_start + subnet_index * subnet_size`. Ajouter une
-org = ajouter une ligne ici, dans ce seul fichier — impossible d'oublier de
-l'incrémenter puisqu'il n'y a plus qu'un seul endroit où il existe.
-
-La **dernière IP de la sous-plage** est toujours réservée à MetalLB (jamais
-assignée à un nœud), exposée en `output "metallb_ip"`.
-
-Changer `subnet_size`, la plage globale, ou `org_subnet_index` dans `ip-plan.auto.tfvars`
-met à jour tous les clusters au prochain `plan`/`apply` — chaque
-`clusters/<org>/ip-plan.auto.tfvars` est un **symlink** vers ce fichier central.
-
-Une **validation Terraform** (`module/variables.tf`) échoue explicitement si deux
-orgs de `org_subnet_index` partagent accidentellement le même index — protection
-contre une erreur de frappe, avant tout risque de collision IP réelle.
+- [`scripts/new-cluster.sh`](scripts/new-cluster.sh) prend le prochain index libre.
+- [`scripts/check-clusters.sh`](scripts/check-clusters.sh) refuse deux
+  clusters sur le même index (job `detect` de la pipeline et CI des PR) :
+  mêmes IP, mêmes VMID sinon.
+- La **dernière IP de la sous-plage** est réservée à MetalLB (jamais assignée
+  à un nœud), exposée en `output "metallb_ip"`.
 
 ## Convention Vault
 
@@ -182,31 +167,26 @@ vault kv patch devver-infra-deployment/prod vm_password='...' ssh_private_key='.
 
 ### 3. Déployer un cluster
 
+En temps normal par la pipeline (voir [`clusters/README.md`](clusters/README.md)).
+En local, mêmes commandes :
+
 ```bash
-cd clusters/prod
-source ../../login.sh   # VAULT_ADDR + AWS_ACCESS_KEY_ID/SECRET depuis Vault
+source terraform/login.sh   # VAULT_ADDR + AWS_ACCESS_KEY_ID/SECRET depuis Vault
 
 export TF_VAR_vault_role_id=...
 export TF_VAR_vault_secret_id=...
 
-terraform init -backend-config=backend.hcl
-terraform plan
-terraform apply
+terraform/scripts/cluster-tf.sh <cluster> init
+terraform/scripts/cluster-tf.sh <cluster> plan /tmp/<cluster>.tfplan
+terraform/scripts/plan-guard.sh  <cluster> /tmp/<cluster>.tfplan
+terraform/scripts/cluster-tf.sh <cluster> apply /tmp/<cluster>.tfplan
 ```
 
-L'inventaire Ansible est généré dans `clusters/prod/ansible-inventory/inventory-prod.ini`
-(committé dans git — contenu non sensible : IP/hostname/user uniquement)
-(groupes `[server]` pour les nœuds control-plane+worker, `[agent]` pour les
-workers additionnels — convention RKE2 type `lablabs.rke2`).
-
-### Ajouter une nouvelle organisation — résumé
-
-1. Copier `clusters/_template/` vers `clusters/<org>/` et suivre son [README](clusters/_template/README.md)
-   (remplacer `REPLACE_ME_ORG`, recréer le symlink `ip-plan.auto.tfvars`).
-2. Ajouter l'org à `org_subnet_index` dans `ip-plan.auto.tfvars` (prochain index libre).
-3. Étape 1 : ajouter l'org à `vault/` (`terraform apply -var='orgs=["prod","<org>"]'`), générer son `secret_id`.
-4. Étape 2 : compléter `vm_password`/`ssh_private_key` (et ajuster le reste si besoin) dans `devver-infra-deployment/<org>/<env>`.
-5. Étape 3 : `terraform init/plan/apply` dans `clusters/<org>/`.
+L'inventaire Ansible est une **sortie Terraform** (`ansible_inventory`),
+relue depuis le state quand il en faut un (groupes `[server]` pour les
+control planes, `[agent]` pour les workers) :
+`terraform/scripts/cluster-tf.sh <cluster> inventory ansible/inventory-<cluster>.ini`.
+Il n'est plus committé : la pipeline ne pousse rien sur le repo.
 
 ## Pipeline CI
 

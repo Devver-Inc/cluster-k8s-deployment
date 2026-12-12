@@ -1,11 +1,17 @@
 name: "Provision cluster"
 
+# Nom du run dans l'onglet Actions : on voit tout de suite ce qui tourne.
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch'
+      && format('{0} {1} ({2})', inputs.action, inputs.org, github.ref_name)
+      || format('push {0} : {1}', github.ref_name, github.event.head_commit.message) }}
+
 # Workflow unique pour tout le cycle de vie d'un cluster — fusionne ce qui
 # était avant 2 workflows séparés ("1 - Vault: création structure org" et
 # "2 - Proxmox: apply/destroy cluster") en un seul, pour n'avoir qu'un point
 # d'entrée. Déclenché par push sur terraform/clusters/** — l'admin édite un
 # fichier (crée/supprime un dossier terraform/clusters/<org>/, ou change
-# additional_workers_count dans values.auto.tfvars) et pushe ; le job
+# additional_workers_count dans cluster.tfvars) et pushe ; le job
 # "detect" déduit l'action qui en découle pour chaque org concernée :
 #
 #   0. Structure Vault (vault-create, fusionné ici) : toute org présente
@@ -15,13 +21,13 @@ name: "Provision cluster"
 #      un plan sur une org tout juste créée échouerait faute de credentials
 #      Proxmox/VM dans Vault (même le mount n'existerait pas encore).
 #   1. Présélection légère (detect-cluster-change.sh) : quelles orgs ont un
-#      dossier apparu/disparu, ou un fichier .tf/values.auto.tfvars modifié
+#      dossier apparu/disparu, un cluster.tfvars modifié, ou le code commun
 #      dans ce push — ne décide JAMAIS seul d'une action, réduit seulement
 #      l'espace de recherche avant l'étape 2.
 #   2. Confirmation par ÉTAT RÉEL (detect-cluster-plan.sh) : pour chaque org
 #      candidate, un vrai `terraform plan` tranche l'action réelle
 #      (create-cluster / add-worker / remove-worker / aucune) en comparant
-#      le VOULU (values.auto.tfvars) au state Terraform réel sur B2 — fiable
+#      le VOULU (cluster.tfvars) au state Terraform réel sur B2 — fiable
 #      et idempotent par construction, contrairement à un diff entre deux
 #      commits consécutifs (github.event.before/github.sha), qui peut rater
 #      un delta si un run échoue entre deux push ou si plusieurs push
@@ -77,11 +83,15 @@ on:
     branches: [main]
     paths:
       - "terraform/clusters/**"
+      - "terraform/stack/**"
+      - "terraform/module/**"
+      - "terraform/network.tfvars"
       - "terraform/scripts/**"
       - "ansible/**"
       - ".github/workflows/provision-cluster.yml"
   # Lancement manuel (Actions > Provision cluster > Run workflow), sur main ou
   # sur une branche de test. Voir terraform/DEPLOY.md, « Relancer une action à la main ».
+  #   plan      : terraform plan seul, résumé dans le run (rien n'est appliqué)
   #   create    : création, ou mise à jour sur place d'un cluster existant
   #               (Terraform avec garde-fou anti-remplacement, puis Ansible complet)
   #   configure : Ansible seul (01 à 07), sans Terraform
@@ -99,16 +109,36 @@ on:
         required: true
         type: choice
         default: create
-        options: [create, configure, argocd, destroy]
+        options: [plan, create, configure, argocd, destroy]
       confirm:
         description: "destroy uniquement : retaper le nom du cluster"
         required: false
         type: string
         default: ""
 
+# Un seul run à la fois, push et lancements manuels confondus : deux runs ne
+# touchent jamais le même cluster en même temps. C'est la seule protection :
+# B2 ne permet pas le verrou du state (voir terraform/backend.hcl). Un run lancé pendant un autre
+# attend la fin du premier. Limite de GitHub : un seul run EN ATTENTE par
+# groupe ; un troisième lancé entre-temps remplace le deuxième (annulé, à
+# relancer).
+concurrency:
+  group: provision-cluster
+  cancel-in-progress: false
+
+# La pipeline ne pousse plus rien sur le repo (l'inventaire Ansible se relit
+# depuis le state) : lecture seule. packages: read pour l'image Ansible.
+permissions:
+  contents: read
+  packages: read
+
 env:
   VAULT_ADDR: ${{ vars.VAULT_ADDR }}
   IMAGE_NAME: ghcr.io/${{ github.repository }}/ansible-runner
+  # Même version que TERRAFORM_VERSION dans runner-images/ansible/Dockerfile
+  # (jobs en conteneur) : un state écrit par une version plus récente n'est
+  # plus lisible par une plus ancienne.
+  TF_VERSION: "1.15.9"
 
 jobs:
   # --- Détection (+ création structure Vault en amont) --------------------
@@ -136,6 +166,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - uses: ./.github/actions/setup-terraform
+        with:
+          version: ${{ env.TF_VERSION }}
+
+      # Noms de dossier, fichier unique, subnet_index unique : avant toute
+      # action, sinon deux clusters pourraient recevoir les mêmes IP.
+      - name: Vérifier les dossiers de clusters
+        run: bash terraform/scripts/check-clusters.sh
 
       - name: Vault auth + fetch B2 credentials
         uses: hashicorp/vault-action@v3
@@ -176,7 +215,8 @@ jobs:
             new_list="$(printf '%s\n%s\n' "${current}" "${org}" | grep -v '^$' | sort -u | jq -R . | jq -s -c .)"
 
             terraform -chdir=terraform/vault init -backend-config=backend.hcl -input=false >&2
-            terraform -chdir=terraform/vault apply -auto-approve -input=false -var="orgs=${new_list}" >&2
+            terraform -chdir=terraform/vault plan -input=false -var="orgs=${new_list}" -out="${RUNNER_TEMP}/vault.tfplan" >&2
+            terraform -chdir=terraform/vault apply -input=false "${RUNNER_TEMP}/vault.tfplan" >&2
           done
 
       # Étape 1 (présélection) + étape 2 (confirmation par plan, une fois
@@ -210,18 +250,37 @@ jobs:
             org_json="$(jq -cn --arg org "${org}" '[$org]')"
             create="[]"; delete="[]"; configure="[]"; mode="full"
 
+            if [[ "${action}" != "destroy" && ! -f "terraform/clusters/${org}/cluster.tfvars" ]]; then
+              echo "::error::terraform/clusters/${org}/cluster.tfvars introuvable sur ${GITHUB_REF_NAME}."
+              exit 1
+            fi
+
             case "${action}" in
+              plan)
+                # Plan seul : rien n'est appliqué. Résumé dans la page du run.
+                bash terraform/scripts/cluster-tf.sh "${org}" init >&2
+                plan_file="${RUNNER_TEMP}/tfplan-${org}"
+                plan_output="$(env -u GITHUB_OUTPUT bash terraform/scripts/detect-cluster-plan.sh "${org}" "${plan_file}")"
+                {
+                  echo "## Plan de \`${org}\` (${GITHUB_REF_NAME} @ ${GITHUB_SHA::7})"
+                  echo
+                  echo "Action que la pipeline en déduirait : \`$(echo "${plan_output}" | grep '^action=' | cut -d= -f2-)\`"
+                  echo
+                  echo '```'
+                  bash terraform/scripts/cluster-tf.sh "${org}" show-json "${plan_file}" \
+                    | jq -r '.resource_changes[]? | select(.change.actions != ["no-op"]) | "\(.change.actions | join("+")) \(.address)"'
+                  echo '```'
+                } >> "${GITHUB_STEP_SUMMARY}"
+                bash terraform/scripts/plan-guard.sh "${org}" "${plan_file}" || true
+                ;;
               create)
                 # Les secrets (VM + applicatifs) sont vérifiés par le job
                 # prepare-secrets : create-cluster ne part que s'ils sont prêts.
                 create="${org_json}"; configure="${org_json}"
                 ;;
               configure|argocd)
-                inv="terraform/clusters/${org}/ansible-inventory/inventory-${org}.ini"
-                if [[ ! -f "${inv}" ]]; then
-                  echo "::error::${inv} introuvable sur ${GITHUB_REF_NAME} : le cluster n'a jamais été créé depuis cette branche. Lancer action=create."
-                  exit 1
-                fi
+                # L'inventaire est relu depuis le state par le job configure :
+                # il échoue clairement si le cluster n'a jamais été créé.
                 configure="${org_json}"
                 [[ "${action}" == "argocd" ]] && mode="argocd"
                 ;;
@@ -237,7 +296,7 @@ jobs:
                   exit 1
                 fi
                 delete="${org_json}"
-                echo "::warning::Destruction de '${org}' lancée à la main. Si son dossier est encore sur main, le retirer ensuite (le plan IP en dernier), sinon le prochain push recrée sa structure Vault."
+                echo "::warning::Destruction de '${org}' lancée à la main. Si son dossier est encore sur main, le retirer ensuite, sinon le prochain push recrée sa structure Vault."
                 ;;
               *)
                 echo "::error::Action inconnue : '${action}'."
@@ -275,10 +334,8 @@ jobs:
           orgs_remove_worker="[]"
 
           for org in $(echo "${orgs_to_plan}" | jq -r '.[]'); do
-            cd "terraform/clusters/${org}"
-            terraform init -backend-config=backend.hcl -input=false >&2
-
-            plan_output="$(env -u GITHUB_OUTPUT bash ../../scripts/detect-cluster-plan.sh)"
+            bash terraform/scripts/cluster-tf.sh "${org}" init >&2
+            plan_output="$(env -u GITHUB_OUTPUT bash terraform/scripts/detect-cluster-plan.sh "${org}")"
             action="$(echo "${plan_output}" | grep '^action=' | cut -d= -f2-)"
 
             case "${action}" in
@@ -301,8 +358,6 @@ jobs:
                 orgs_remove_worker=$(echo "${orgs_remove_worker}" | jq -c --arg org "${org}" '. + [$org]')
                 ;;
             esac
-
-            cd - >/dev/null
           done
 
           orgs_configure=$(jq -cn --argjson a "${orgs_create}" --argjson b "${orgs_add_worker}" '($a + $b) | unique')
@@ -349,9 +404,9 @@ jobs:
         shell: bash
         run: git config --global --add safe.directory '*'
 
+      # Commit qui a déclenché le run (défaut de checkout), jamais la tête
+      # de branche : un commit poussé pendant le run ne s'y mélange pas.
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref_name }}
 
       - name: Initialiser et vérifier les secrets (05-vault-seed.yml)
         working-directory: ansible
@@ -407,6 +462,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: ./.github/actions/setup-terraform
+        with:
+          version: ${{ env.TF_VERSION }}
+
       # Un seul AppRole terraform-ci pour toutes les orgs (voir terraform/README.md) —
       # le chemin Vault interrogé s'adapte dynamiquement à l'org à la place.
       - name: Vault auth + fetch B2 credentials
@@ -423,65 +482,25 @@ jobs:
             devver-infra-deployment/data/s3-backend application_key | AWS_SECRET_ACCESS_KEY
 
       - name: Terraform init
-        working-directory: terraform/clusters/${{ matrix.org }}
-        run: terraform init -backend-config=backend.hcl -input=false
+        run: bash terraform/scripts/cluster-tf.sh "${{ matrix.org }}" init
 
       - name: Terraform plan
-        working-directory: terraform/clusters/${{ matrix.org }}
         env:
           TF_VAR_vault_role_id: ${{ secrets.VAULT_CI_ROLE_ID }}
           TF_VAR_vault_secret_id: ${{ secrets.VAULT_CI_SECRET_ID }}
-        run: terraform plan -input=false -out=tfplan
+        run: bash terraform/scripts/cluster-tf.sh "${{ matrix.org }}" plan "${RUNNER_TEMP}/tfplan-${{ matrix.org }}"
 
       # Garde-fou : ce job relance aussi un cluster EXISTANT (workflow_dispatch,
       # ex. changement de RAM/CPU = mise à jour sur place). Aucune VM existante
       # ne doit être supprimée ni recréée (remplacement = delete + create) : le
       # job s'arrête AVANT l'apply. Le plan appliqué est celui vérifié ici.
       - name: Vérifier le plan (aucune VM supprimée ou recréée)
-        working-directory: terraform/clusters/${{ matrix.org }}
-        run: |
-          set -euo pipefail
-          terraform show -json tfplan > tfplan.json
-          echo "Changements des VM :"
-          jq -r '.resource_changes[]? | select(.type == "proxmox_virtual_environment_vm")
-            | select(.change.actions != ["no-op"])
-            | "  \(.address) : \(.change.actions | join("+"))"
-              + (if (.change.before.memory // null) != null and (.change.after.memory // null) != null
-                   and .change.before.memory[0].dedicated != .change.after.memory[0].dedicated
-                 then " (RAM \(.change.before.memory[0].dedicated) -> \(.change.after.memory[0].dedicated) Mo)" else "" end)' tfplan.json
-          destroyed="$(jq -r '.resource_changes[]? | select(.type == "proxmox_virtual_environment_vm")
-            | select(.change.actions | index("delete")) | .address' tfplan.json)"
-          if [[ -n "${destroyed}" ]]; then
-            echo "::error::Le plan supprime ou recrée des VM : ${destroyed//$'\n'/, }. Apply annulé — à traiter à la main."
-            exit 1
-          fi
+        run: bash terraform/scripts/plan-guard.sh "${{ matrix.org }}" "${RUNNER_TEMP}/tfplan-${{ matrix.org }}"
 
       # -parallelism=1 : un changement de RAM/CPU redémarre la VM (pas de
       # hotplug) ; une VM à la fois, jamais tous les masters ensemble.
       - name: Terraform apply
-        working-directory: terraform/clusters/${{ matrix.org }}
-        env:
-          TF_VAR_vault_role_id: ${{ secrets.VAULT_CI_ROLE_ID }}
-          TF_VAR_vault_secret_id: ${{ secrets.VAULT_CI_SECRET_ID }}
-        run: terraform apply -input=false -parallelism=1 tfplan
-
-      # local_file.ansible_inventory (module/outputs.tf) n'existe que sur le
-      # disque du runner après l'apply — committé ICI, avant tout run
-      # Ansible, pour que l'inventaire reflète toujours l'état réel même si
-      # le job "configure" qui suit échoue ensuite (pas de fenêtre où
-      # l'inventaire committé serait périmé).
-      - name: Commit generated Ansible inventory
-        working-directory: terraform/clusters/${{ matrix.org }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add "ansible-inventory/inventory-${{ matrix.org }}.ini"
-          if git diff --cached --quiet; then
-            echo "Inventaire inchangé, rien à committer."
-          else
-            git commit -m "chore: update ansible inventory for ${{ matrix.org }}"
-            git push origin "HEAD:${{ github.ref_name }}"
-          fi
+        run: bash terraform/scripts/cluster-tf.sh "${{ matrix.org }}" apply -parallelism=1 "${RUNNER_TEMP}/tfplan-${{ matrix.org }}"
 
   # --- Ajout de worker ---------------------------------------------------
 
@@ -495,6 +514,10 @@ jobs:
         org: ${{ fromJson(needs.detect.outputs.orgs_add_worker || '[]') }}
     steps:
       - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-terraform
+        with:
+          version: ${{ env.TF_VERSION }}
 
       - name: Vault auth + fetch B2 credentials
         uses: hashicorp/vault-action@v3
@@ -510,31 +533,22 @@ jobs:
             devver-infra-deployment/data/s3-backend application_key | AWS_SECRET_ACCESS_KEY
 
       - name: Terraform init
-        working-directory: terraform/clusters/${{ matrix.org }}
-        run: terraform init -backend-config=backend.hcl -input=false
+        run: bash terraform/scripts/cluster-tf.sh "${{ matrix.org }}" init
 
       # for_each sur worker_only_nodes (locals.tf) ajoute juste la nouvelle
       # VM pour la clé worker-N suivante — aucune autre ressource touchée.
-      - name: Terraform apply
-        working-directory: terraform/clusters/${{ matrix.org }}
+      # Plan sauvegardé, vérifié, puis appliqué tel quel.
+      - name: Terraform plan
         env:
           TF_VAR_vault_role_id: ${{ secrets.VAULT_CI_ROLE_ID }}
           TF_VAR_vault_secret_id: ${{ secrets.VAULT_CI_SECRET_ID }}
-        run: terraform apply -auto-approve -input=false
+        run: bash terraform/scripts/cluster-tf.sh "${{ matrix.org }}" plan "${RUNNER_TEMP}/tfplan-${{ matrix.org }}"
 
-      # Committé ICI (avant Ansible), même raison que create-cluster.
-      - name: Commit generated Ansible inventory
-        working-directory: terraform/clusters/${{ matrix.org }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add "ansible-inventory/inventory-${{ matrix.org }}.ini"
-          if git diff --cached --quiet; then
-            echo "Inventaire inchangé, rien à committer."
-          else
-            git commit -m "chore: update ansible inventory for ${{ matrix.org }}"
-            git push origin "HEAD:${{ github.ref_name }}"
-          fi
+      - name: Vérifier le plan (aucune VM supprimée ou recréée)
+        run: bash terraform/scripts/plan-guard.sh "${{ matrix.org }}" "${RUNNER_TEMP}/tfplan-${{ matrix.org }}"
+
+      - name: Terraform apply
+        run: bash terraform/scripts/cluster-tf.sh "${{ matrix.org }}" apply "${RUNNER_TEMP}/tfplan-${{ matrix.org }}"
 
   # --- Image Docker Ansible (réutilisée par configure + remove-worker) ---
   # Construite par .github/workflows/build-ansible-image.yml (déclenché par le
@@ -614,19 +628,11 @@ jobs:
         shell: bash
         run: git config --global --add safe.directory '*'
 
-      # ref: github.ref_name = la branche du run (main en usage normal, ou la
-      # branche choisie dans workflow_dispatch pour un test) — pas le SHA
-      # implicite de l'event, figé au déclenchement du run — ce job dépend de create-cluster/add-worker (needs:), qui
-      # committent et PUSHENT l'inventaire Ansible généré PENDANT ce même
-      # run, après que le run ait démarré. Sans ref: explicite,
-      # actions/checkout@v4 checkoute github.sha (l'état du repo au moment
-      # du push qui a déclenché le run), ignorant tout commit poussé entre
-      # temps — bug réel rencontré en CI : configure tournait sur un
-      # inventaire sans le worker tout juste ajouté par add-worker, dont le
-      # commit existait pourtant déjà sur main au moment du checkout.
+      # Commit qui a déclenché le run (défaut de checkout), comme tous les
+      # jobs : un commit poussé sur la branche pendant le run n'est jamais
+      # pris. L'inventaire ne passe plus par git : il est relu depuis le
+      # state Terraform (à jour juste après create-cluster ou add-worker).
       - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref_name }}
 
       # Même AppRole terraform-ci que Terraform (voir terraform/README.md) —
       # sa policy couvre déjà la lecture/écriture sur devver-infra-deployment/data/*.
@@ -642,6 +648,19 @@ jobs:
           roleId: ${{ secrets.VAULT_CI_ROLE_ID }}
           secretId: ${{ secrets.VAULT_CI_SECRET_ID }}
           exportToken: true
+          secrets: |
+            devver-infra-deployment/data/s3-backend key_id | AWS_ACCESS_KEY_ID ;
+            devver-infra-deployment/data/s3-backend application_key | AWS_SECRET_ACCESS_KEY
+
+      # ansible/inventory-<cluster>.ini (non committé) : à côté de
+      # ansible/group_vars/, qu'Ansible trouve donc sans lien symbolique.
+      - name: Inventaire Ansible (lu dans le state)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash terraform/scripts/cluster-tf.sh "${{ matrix.org }}" init >/dev/null
+          bash terraform/scripts/cluster-tf.sh "${{ matrix.org }}" inventory "ansible/inventory-${{ matrix.org }}.ini"
+          cat "ansible/inventory-${{ matrix.org }}.ini"
 
       # ansible_ssh_private_key_file est passé explicitement en -e (chemin
       # absolu), pas via group_vars/all.yml : {{ playbook_dir }} ne se résout
@@ -664,15 +683,8 @@ jobs:
           set -euo pipefail
           source ./fetch-ssh-key.sh "${{ matrix.org }}"
 
-          INV="../terraform/clusters/${{ matrix.org }}/ansible-inventory/inventory-${{ matrix.org }}.ini"
+          INV="inventory-${{ matrix.org }}.ini"
           KEY_PATH="$(pwd)/.ssh_key_${{ matrix.org }}"
-
-          # group_vars/<nom-groupe>.yml (server.yml, agent.yml) ne se
-          # résolvait pas correctement quand l'inventaire est situé loin de
-          # ansible/group_vars/ — Ansible cherche group_vars/ à côté du
-          # fichier d'inventaire. Un symlink recréé à chaque run aligne les
-          # deux emplacements sans dupliquer le contenu ni le committer.
-          ln -sfn "$(pwd)/group_vars" "../terraform/clusters/${{ matrix.org }}/ansible-inventory/group_vars"
 
           # action=argocd (lancement manuel) : Application racine seule.
           if [[ "${{ needs.detect.outputs.configure_mode }}" == "argocd" ]]; then
@@ -776,8 +788,7 @@ jobs:
             devver-infra-deployment/data/s3-backend application_key | AWS_SECRET_ACCESS_KEY
 
       - name: Terraform init
-        working-directory: terraform/clusters/${{ matrix.org }}
-        run: terraform init -backend-config=backend.hcl -input=false
+        run: bash terraform/scripts/cluster-tf.sh "${{ matrix.org }}" init
 
       # Échoue net (exit 1) si le plan révèle une destruction de MASTER —
       # garde-fou volontaire, jamais de retrait de master automatisé (risque
@@ -785,14 +796,23 @@ jobs:
       # provient du même script que celui déjà utilisé par le job detect
       # (detect-cluster-plan.sh) — recalculé ici car le plan a pu changer
       # entre le run de detect et celui-ci (autre commit entre-temps), et
-      # pour rester la source de vérité au plus près de l'apply réel.
+      # pour rester la source de vérité au plus près de l'apply réel. Ce
+      # plan est gardé et sera appliqué TEL QUEL après le drain.
       - name: Detect which worker(s) are about to be destroyed
         id: nodes
-        working-directory: terraform/clusters/${{ matrix.org }}
         env:
           TF_VAR_vault_role_id: ${{ secrets.VAULT_CI_ROLE_ID }}
           TF_VAR_vault_secret_id: ${{ secrets.VAULT_CI_SECRET_ID }}
-        run: bash ../../scripts/detect-cluster-plan.sh
+        run: bash terraform/scripts/detect-cluster-plan.sh "${{ matrix.org }}" "${RUNNER_TEMP}/tfplan-${{ matrix.org }}"
+
+      # Seuls des workers peuvent disparaître ; rien n'est recréé.
+      - name: Vérifier le plan (seulement des workers supprimés)
+        run: bash terraform/scripts/plan-guard.sh "${{ matrix.org }}" "${RUNNER_TEMP}/tfplan-${{ matrix.org }}" --allow-worker-removal
+
+      # Inventaire relu dans le state AVANT l'apply : il contient encore les
+      # workers à retirer, nécessaires à 04-remove-node.yml (--limit).
+      - name: Inventaire Ansible (lu dans le state)
+        run: bash terraform/scripts/cluster-tf.sh "${{ matrix.org }}" inventory "ansible/inventory-${{ matrix.org }}.ini"
 
       # drain/delete-node sont des opérations API Kubernetes pures, faites en
       # kubectl direct (pas Ansible) ; rke2-killall/rke2-uninstall se font en
@@ -827,11 +847,9 @@ jobs:
           done
 
           source ./fetch-ssh-key.sh "${ORG}"
-          INV="../terraform/clusters/${ORG}/ansible-inventory/inventory-${ORG}.ini"
+          INV="inventory-${ORG}.ini"
           KEY_PATH="$(pwd)/.ssh_key_${ORG}"
           LIMIT="$(echo "${NODES}" | jq -r 'join(",")')"
-
-          ln -sfn "$(pwd)/group_vars" "../terraform/clusters/${ORG}/ansible-inventory/group_vars"
 
           ansible-playbook -i "$INV" -e cluster_org="${ORG}" -e ansible_ssh_private_key_file="${KEY_PATH}" --limit "${LIMIT}" playbooks/04-remove-node.yml
 
@@ -844,24 +862,7 @@ jobs:
       # maintenant être détruite proprement (node déjà drainé, désinscrit,
       # RKE2 désinstallé dessus).
       - name: Terraform apply (destroy the removed worker's VM)
-        working-directory: terraform/clusters/${{ matrix.org }}
-        env:
-          TF_VAR_vault_role_id: ${{ secrets.VAULT_CI_ROLE_ID }}
-          TF_VAR_vault_secret_id: ${{ secrets.VAULT_CI_SECRET_ID }}
-        run: terraform apply -auto-approve -input=false
-
-      - name: Commit generated Ansible inventory
-        working-directory: terraform/clusters/${{ matrix.org }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add "ansible-inventory/inventory-${{ matrix.org }}.ini"
-          if git diff --cached --quiet; then
-            echo "Inventaire inchangé, rien à committer."
-          else
-            git commit -m "chore: update ansible inventory for ${{ matrix.org }}"
-            git push origin "HEAD:${{ github.ref_name }}"
-          fi
+        run: bash terraform/scripts/cluster-tf.sh "${{ matrix.org }}" apply "${RUNNER_TEMP}/tfplan-${{ matrix.org }}"
 
   # Tout ce que remove-worker écrit dans le workspace (.terraform/, clé SSH
   # temporaire déjà nettoyée par son propre trap EXIT, inventaire committé...)
@@ -922,7 +923,7 @@ jobs:
           # encore réellement.
           # Destruction lancée à la main (action=destroy) sur un cluster dont
           # le dossier est encore présent : on détruit avec le code actuel.
-          if [[ -f "terraform/clusters/${org}/values.auto.tfvars" ]]; then
+          if [[ -f "terraform/clusters/${org}/cluster.tfvars" ]]; then
             echo "Dossier terraform/clusters/${org}/ présent : destruction avec le code actuel."
             exit 0
           fi
@@ -931,15 +932,16 @@ jobs:
             echo "Aucun commit trouvé ayant touché terraform/clusters/${org}/ — impossible de retrouver le code à détruire." >&2
             exit 1
           fi
+          # Le dossier ne contient que cluster.tfvars, subnet_index compris :
+          # le restaurer suffit, le code commun (terraform/stack/) est celui
+          # du commit courant.
           git checkout "${delete_sha}~1" -- "terraform/clusters/${org}/"
-          # Le dossier lit le plan IP partagé (lien ip-plan.auto.tfvars ->
-          # ../../ip-plan.auto.tfvars). Si l'index de l'org a déjà été retiré
-          # de main, terraform destroy échoue ("Invalid index", constaté sur
-          # vr3-dev/sg-vr-dev). On restaure donc AUSSI le plan IP tel qu'il
-          # était au même commit — seulement dans l'espace de travail du job.
-          git checkout "${delete_sha}~1" -- terraform/ip-plan.auto.tfvars
-          grep -Eq "^[[:space:]]*\"?${org}\"?[[:space:]]*=" terraform/ip-plan.auto.tfvars \
-            || { echo "Index réseau de ${org} introuvable même dans le plan IP restauré." >&2; exit 1; }
+          [[ -f "terraform/clusters/${org}/cluster.tfvars" ]] \
+            || { echo "terraform/clusters/${org}/cluster.tfvars introuvable même dans le dossier restauré." >&2; exit 1; }
+
+      - uses: ./.github/actions/setup-terraform
+        with:
+          version: ${{ env.TF_VERSION }}
 
       - name: Vault auth + fetch B2 credentials
         uses: hashicorp/vault-action@v3
@@ -955,15 +957,18 @@ jobs:
             devver-infra-deployment/data/s3-backend application_key | AWS_SECRET_ACCESS_KEY
 
       - name: Terraform init
-        working-directory: terraform/clusters/${{ matrix.org }}
-        run: terraform init -backend-config=backend.hcl -input=false
+        run: bash terraform/scripts/cluster-tf.sh "${{ matrix.org }}" init
 
+      # Plan de destruction sauvegardé (visible dans les logs), puis appliqué tel quel.
       - name: Terraform destroy
-        working-directory: terraform/clusters/${{ matrix.org }}
         env:
           TF_VAR_vault_role_id: ${{ secrets.VAULT_CI_ROLE_ID }}
           TF_VAR_vault_secret_id: ${{ secrets.VAULT_CI_SECRET_ID }}
-        run: terraform destroy -auto-approve -input=false
+        run: |
+          set -euo pipefail
+          plan="${RUNNER_TEMP}/tfplan-destroy-${{ matrix.org }}"
+          bash terraform/scripts/cluster-tf.sh "${{ matrix.org }}" plan "${plan}" -destroy
+          bash terraform/scripts/cluster-tf.sh "${{ matrix.org }}" apply "${plan}"
 
       # Routes créées par 07-frontal-routes.yml (Traefik Manager du reverse
       # proxy frontal). Une route déjà absente (404) n'est pas une erreur.
@@ -997,6 +1002,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: ./.github/actions/setup-terraform
+        with:
+          version: ${{ env.TF_VERSION }}
+
       - name: Vault auth + fetch B2 credentials
         uses: hashicorp/vault-action@v3
         with:
@@ -1026,7 +1035,12 @@ jobs:
 
       - name: Terraform apply (remove org structure)
         working-directory: terraform/vault
-        run: terraform apply -auto-approve -input=false -var='orgs=${{ steps.orgs.outputs.orgs }}'
+        env:
+          ORGS: ${{ steps.orgs.outputs.orgs }}
+        run: |
+          set -euo pipefail
+          terraform plan -input=false -var="orgs=${ORGS}" -out="${RUNNER_TEMP}/vault.tfplan"
+          terraform apply -input=false "${RUNNER_TEMP}/vault.tfplan"
 
       # Secrets applicatifs (écrits par le playbook 05, l'ops et le backend,
       # donc hors du state Terraform) : purge récursive de

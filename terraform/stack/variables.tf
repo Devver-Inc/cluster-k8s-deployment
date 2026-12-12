@@ -1,27 +1,13 @@
-variable "org" {
-  description = "Nom de l'organisation (sans l'environnement) — ex: acme"
-  type        = string
-  # Pas de default volontairement : force à définir "org" dans values.auto.tfvars
-  # (voir REPLACE_ME_ORG) pour ce nouveau cluster.
-
-  validation {
-    condition     = var.org != "REPLACE_ME_ORG"
-    error_message = "Ce dossier est le TEMPLATE clusters/_template/ — remplacer REPLACE_ME_ORG par le vrai nom de l'org dans values.auto.tfvars (et backend.hcl) avant tout plan/apply. Voir clusters/_template/README.md."
-  }
-
-  validation {
-    condition     = can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", var.org))
-    error_message = "org doit être en minuscules (a-z, 0-9, '-') — il sert de chemin Vault kubernetes-cluster/<org>/<env>/ et de nom de VM."
-  }
-}
-
-variable "env" {
-  description = "Environnement du cluster — chemin Vault kubernetes-cluster/<org>/<env>/"
+# Identifiant du cluster = nom de son dossier clusters/<org>-<env>/. Passé par
+# scripts/cluster-tf.sh (-var cluster_id=...), jamais saisi dans cluster.tfvars :
+# le nom du dossier ne peut pas diverger du cluster réellement déployé.
+variable "cluster_id" {
+  description = "Identifiant <org>-<env> du cluster (nom du dossier clusters/<org>-<env>/)"
   type        = string
 
   validation {
-    condition     = contains(["prod", "staging", "dev"], var.env)
-    error_message = "env doit valoir prod, staging ou dev (liste figée : terraform/vault/k8s-secrets.tf en déduit org/env depuis l'identifiant <org>-<env>)."
+    condition     = can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?-(prod|staging|dev)$", var.cluster_id))
+    error_message = "cluster_id doit être <org>-<env> en minuscules (a-z, 0-9, '-'), avec env = prod, staging ou dev : il sert de chemin Vault kubernetes-cluster/<org>/<env>/ et de nom de VM."
   }
 }
 
@@ -79,9 +65,14 @@ variable "kubernetes_git_revision" {
   default     = "main"
 }
 
-variable "org_subnet_index" {
-  description = "Registre centralisé { <org>-<env> => subnet_index }, injecté via le symlink ip-plan.auto.tfvars"
-  type        = map(number)
+variable "subnet_index" {
+  description = "Index de la sous-plage réseau du cluster (0, 1, 2…), unique entre clusters : vérifié par scripts/check-clusters.sh (detect et CI). IP = network_base.(network_range_start + subnet_index × subnet_size + n)."
+  type        = number
+
+  validation {
+    condition     = var.subnet_index >= 0 && floor(var.subnet_index) == var.subnet_index
+    error_message = "subnet_index doit être un entier >= 0 (le template vaut -1 : à remplacer par le prochain index libre, voir scripts/new-cluster.sh)."
+  }
 }
 
 variable "node_count" {
@@ -172,7 +163,7 @@ variable "worker_extra_disk_size" {
   default     = 0
 }
 
-# Injectées via ip-plan.auto.tfvars (symlink vers ../../ip-plan.auto.tfvars)
+# Plage réseau commune à tous les clusters : terraform/network.tfvars
 variable "network_base" {
   type = string
 }

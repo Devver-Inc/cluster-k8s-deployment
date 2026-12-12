@@ -10,7 +10,7 @@
 # rate un delta si un run échoue entre deux push, ou si plusieurs push
 # s'enchaînent rapidement — déjà le bug qui a fait abandonner l'ancien
 # detect-org-change.sh basé sur un diff. terraform plan compare le VOULU
-# (values.auto.tfvars actuel) à l'ÉTAT RÉEL (state Terraform sur B2),
+# (cluster.tfvars actuel) à l'ÉTAT RÉEL (state Terraform sur B2),
 # peu importe l'historique des commits — fiable par construction, et
 # naturellement idempotent (une org déjà à jour ne révèle plus rien).
 #
@@ -19,10 +19,11 @@
 # script échoue explicitement. Jamais de retrait de master automatisé
 # (risque de perte de quorum etcd) — intervention manuelle requise.
 #
-# Prérequis : terraform déjà init dans le répertoire courant
-# (terraform/clusters/<org>/), jq installé.
+# Prérequis : scripts/cluster-tf.sh <cluster> init déjà fait, jq installé.
 #
-# Usage : ./detect-cluster-plan.sh
+# Usage : ./detect-cluster-plan.sh <cluster> [fichier_plan]
+#   fichier_plan : où garder le plan (pour l'appliquer ensuite tel quel avec
+#   cluster-tf.sh <cluster> apply <fichier_plan>). Sans lui, plan temporaire.
 # Sortie ($GITHUB_OUTPUT si dispo, sinon stdout) :
 #   action=<create-cluster|add-worker|remove-worker|none>
 #   nodes_to_remove=<JSON> — uniquement pertinent si action=remove-worker,
@@ -37,12 +38,19 @@
 # Échoue (exit 1) si une destruction de master est détectée dans le plan.
 set -euo pipefail
 
-plan_file="$(mktemp)"
-trap 'rm -f "${plan_file}"' EXIT
+cluster="${1:?Usage: detect-cluster-plan.sh <cluster> [fichier_plan]}"
+tf="$(dirname "$0")/cluster-tf.sh"
 
-terraform plan -out="${plan_file}" -input=false >&2
+if [[ -n "${2:-}" ]]; then
+  plan_file="$2"
+else
+  plan_file="$(mktemp)"
+  trap 'rm -f "${plan_file}"' EXIT
+fi
 
-plan_json=$(terraform show -json "${plan_file}")
+bash "${tf}" "${cluster}" plan "${plan_file}" >&2
+
+plan_json=$(bash "${tf}" "${cluster}" show-json "${plan_file}")
 
 masters_destroyed=$(echo "${plan_json}" | jq -r '
   .resource_changes[]?

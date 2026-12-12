@@ -20,9 +20,10 @@ ces prérequis sont fournis par l'image `runner-images/ansible/` — voir
 
 ## Secrets et inventaire
 
-- **Inventaire** : généré par Terraform dans
-  `../terraform/clusters/<org>/ansible-inventory/inventory-<org>.ini`
-  (committé — ne contient que IP/hostname/user, jamais de secret).
+- **Inventaire** : sortie Terraform `ansible_inventory`, relue depuis le
+  state à chaque run et écrite dans `ansible/inventory-<org>.ini` (jamais
+  committé), à côté de `group_vars/` :
+  `../terraform/scripts/cluster-tf.sh <org> inventory inventory-<org>.ini`.
 - **Secrets** (`ssh_private_key`, `vm_password`, et en sortie `kubeconfig`,
   `rke2_token`) : lus/écrits dans Vault (`devver-infra-deployment/<org>/<env>`) via
   le plugin `community.hashi_vault`, avec le même AppRole `terraform-ci` que
@@ -47,7 +48,9 @@ introuvable) :
 
 ```bash
 cd ansible
-INV=../terraform/clusters/<org>/ansible-inventory/inventory-<org>.ini
+../terraform/scripts/cluster-tf.sh <org> init
+../terraform/scripts/cluster-tf.sh <org> inventory inventory-<org>.ini
+INV=inventory-<org>.ini
 
 source ./fetch-ssh-key.sh <org>
 KEY_PATH="$(pwd)/.ssh_key_<org>"
@@ -163,7 +166,7 @@ pour qu'il pointe vers cette VIP plutôt que l'IP du 1er master.
 ## Retrait d'un worker
 
 Avant cette procédure, réduire `additional_workers_count` dans
-`values.auto.tfvars` puis relancer `terraform apply` détruisait directement
+`cluster.tfvars` puis relancer `terraform apply` détruisait directement
 la VM du worker **sans jamais le retirer du cluster** — le node restait
 `NotReady` indéfiniment dans `kubectl get nodes`, rien ne le nettoyait après
 coup.

@@ -38,10 +38,10 @@ ARG VAULT_VERSION=1.17.6
 ARG KUBECTL_VERSION=v1.36.5
 # Bootstrap d'ArgoCD (playbooks/06-argocd-bootstrap.yml : helm upgrade --install).
 ARG HELM_VERSION=v3.22.0
-# Alignée sur la version utilisée par les jobs Terraform à plat du même
-# workflow (create-cluster, add-worker, delete-cluster) — pas de contrainte
-# stricte de compatibilité ici, mais autant rester cohérent.
-ARG TERRAFORM_VERSION=1.9.8
+# DOIT être égale à TF_VERSION de .github/workflows/provision-cluster.yml
+# (jobs Terraform à plat) : un state écrit par une version plus récente n'est
+# plus lisible par une plus ancienne.
+ARG TERRAFORM_VERSION=1.15.9
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
