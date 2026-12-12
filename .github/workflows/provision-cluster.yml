@@ -58,7 +58,7 @@ run-name: >-
 #
 # Pas de risque de destruction croisée entre orgs pour les clusters
 # (contrairement à terraform/vault/, un seul for_each partagé) : chaque org
-# a son propre state Terraform isolé dans terraform/clusters/<org>/. Pour
+# a son propre state Terraform (clé clusters/<org>-<env>/terraform.tfstate). Pour
 # Vault, le job vault-create n'AJOUTE jamais qu'une org à l'état réel
 # existant (jamais de recalcul global depuis un scan du repo) — même
 # garde-fou que l'ancien vault-create-org.yml.

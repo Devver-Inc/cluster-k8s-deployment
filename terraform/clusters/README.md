@@ -14,7 +14,7 @@ Ce qui est commun et ne se touche pas pour un cluster :
 | Fichier | Contenu |
 |---|---|
 | `terraform/stack/` | providers, Vault, DNS Cloudflare, appel du module |
-| `terraform/backend.hcl` | bucket B2 des states, verrou (`use_lockfile`) |
+| `terraform/backend.hcl` | bucket B2 des states (pas de verrou : B2 ne le permet pas) |
 | `terraform/network.tfvars` | plage réseau commune, taille des sous-plages |
 
 ## Créer un cluster
@@ -78,8 +78,8 @@ Le partage NFS du NAS reste à supprimer à la main.
 Mêmes commandes que la pipeline, après export des clés B2 et AppRole :
 
 ```bash
-export AWS_ACCESS_KEY_ID=… AWS_SECRET_ACCESS_KEY=…            # B2
-export TF_VAR_vault_role_id=… TF_VAR_vault_secret_id=…        # AppRole terraform-orgs
+source terraform/login.sh                                    # VAULT_ADDR + clés B2 depuis Vault
+export TF_VAR_vault_role_id=… TF_VAR_vault_secret_id=…        # AppRole terraform-<org>-<env>
 terraform/scripts/cluster-tf.sh <cluster> init
 terraform/scripts/cluster-tf.sh <cluster> plan /tmp/<cluster>.tfplan
 terraform/scripts/plan-guard.sh  <cluster> /tmp/<cluster>.tfplan

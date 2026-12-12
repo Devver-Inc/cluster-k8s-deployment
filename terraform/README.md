@@ -53,9 +53,13 @@ Mount KV v2 unique : **`devver-infra-deployment`**, avec à sa racine :
 - `devver-infra-deployment/s3-backend` : credentials B2 (`key_id`, `application_key`) pour le backend S3, partagés entre toutes les orgs.
 - `devver-infra-deployment/ansible` : réservé pour un usage futur, pas encore géré par ce Terraform (pas de policy dessus pour l'instant).
 - `devver-infra-deployment/vm_secret_template` : secret "template" (`vm_user`, `ssh_public_key`, `vm_password`/`ssh_private_key` en placeholders) saisi manuellement une fois, cloné vers chaque nouvelle org.
-- `devver-infra-deployment/<org>/<env>` : copie du template pour cette org — créée automatiquement par `vault/` (voir plus bas). `vm_password`/`ssh_private_key` y restent les placeholders du template tant que tu ne les as pas remplacés à la main ; une fois remplacés, plus jamais écrasés par un futur apply.
+- `devver-infra-deployment/shared/<nom>` : secrets communs à tous les clusters (`ghcr`, `github`, `cloudflare`, `argocd-repos`, `traefik`), saisis une fois, recopiés dans chaque cluster par `05-vault-seed.yml`.
+- `devver-infra-deployment/<org>/<env>` : secrets VM du cluster `<org>-<env>`, copie du template créée automatiquement par `vault/` (voir plus bas). `vm_password`/`ssh_private_key` y restent les placeholders du template tant que tu ne les as pas remplacés à la main ; une fois remplacés, plus jamais écrasés par un futur apply. Le playbook 03 y ajoute `kubeconfig` et `rke2_token`.
+- `devver-infra-deployment/clusters/<org>-<env>` : fiche du cluster (domaine, préfixe Vault, storage class…), écrite par `06-argocd-bootstrap.yml`.
 
-Une policy read-only + un role AppRole dédiés existent par org (accès à `proxmox` + `<org>`), créés par `vault/`. Un role à part (`terraform-backblaze`, TTL court) ne donne accès qu'à `devver-infra-deployment/s3-backend`.
+Les secrets applicatifs du cluster sont dans un autre mount, `kubernetes-cluster/<org>/<env>/`, créé par [`vault/k8s-secrets.tf`](vault/k8s-secrets.tf) et lu dans le cluster par External Secrets.
+
+Une policy read-only + un role AppRole dédiés existent par cluster (`terraform-<org>-<env>` : accès à `proxmox` + `<org>/<env>`), créés par `vault/`, pour l'usage local. La pipeline utilise un seul role, `terraform-ci`. Un role à part (`terraform-backblaze`, TTL court) ne donne accès qu'à `devver-infra-deployment/s3-backend`.
 
 ### Comment `devver-infra-deployment/<org>/<env>` est créé, sans jamais être réécrit
 
@@ -131,12 +135,19 @@ vault kv put devver-infra-deployment/vm_secret_template \
 
 ### 1. Créer/mettre à jour la structure Vault (à chaque ajout d'org)
 
+En temps normal, c'est le push du dossier du cluster sur `main` qui le fait.
+À la main, **toujours partir de la liste réelle de Vault** : une liste tapée
+en dur retire, donc supprime, toute org qui n'y figure pas.
+
 ```bash
 cd vault
 source ../login.sh   # VAULT_ADDR + AWS_ACCESS_KEY_ID/SECRET depuis Vault désormais
 
 terraform init -backend-config=backend.hcl
-terraform apply -var='orgs=["prod","<nouvelle-org>"]'
+current=$(bash ../scripts/list-vault-orgs.sh)
+orgs=$(printf '%s\n%s\n' "${current}" "<org>-<env>" | grep -v '^$' | sort -u | jq -R . | jq -s -c .)
+terraform plan -var="orgs=${orgs}" -out=/tmp/vault.tfplan   # rien ne doit être détruit
+terraform apply /tmp/vault.tfplan
 ```
 
 Ça crée (ou laisse intact si déjà existant) : le mount KV, la policy + role AppRole de
@@ -150,19 +161,19 @@ vault kv put devver-infra-deployment/proxmox token_id=... token_secret=...
 Récupérer le `role_id` (stable, pas besoin de le régénérer) et générer un `secret_id`
 pour l'org (jamais stocké dans le state) :
 ```bash
-vault read -field=role_id auth/terraform-orgs/role/terraform-prod/role-id
-vault write -f auth/terraform-orgs/role/terraform-prod/secret-id
+vault read -field=role_id auth/terraform-orgs/role/terraform-<org>-<env>/role-id
+vault write -f auth/terraform-orgs/role/terraform-<org>-<env>/secret-id
 ```
 
 ### 2. Action manuelle — compléter les secrets de l'org
 
-Dans l'UI Vault (ou CLI), sur `devver-infra-deployment/<org>/<env>` fraîchement créé :
+Dans l'UI Vault (ou CLI), sur `devver-infra-deployment/<org>/<env>` fraîchement créé (le premier `action=create` liste ce qui manque) :
 remplacer les placeholders `vm_password`/`ssh_private_key` par de vraies valeurs, ou
 ajuster `vm_user`/`ssh_public_key` si cette org a besoin de credentials différents du
 template. Ces valeurs ne seront plus jamais écrasées par Terraform.
 
 ```bash
-vault kv patch devver-infra-deployment/prod vm_password='...' ssh_private_key='...'
+vault kv patch devver-infra-deployment/<org>/<env> vm_password='...' ssh_private_key='...'
 ```
 
 ### 3. Déployer un cluster
@@ -190,17 +201,11 @@ Il n'est plus committé : la pipeline ne pousse rien sur le repo.
 
 ## Pipeline CI
 
-Les 3 étapes ci-dessus sont automatisées par un seul workflow,
-[`provision-cluster.yml`](../.github/workflows/provision-cluster.yml) : un
-push ajoutant/supprimant un dossier `clusters/<org>/` déclenche la détection
-et la structure Vault automatiquement (étape 1 du job `detect`) ; la saisie
-des vrais secrets reste manuelle (directement dans Vault), suivie d'un
-déclenchement manuel explicite (`workflow_dispatch`) pour terminer
-l'apply infra — seul point de reprise manuelle, faute de pouvoir
-automatiser une action qui se fait hors de GitHub. Voir
-[`DEPLOY.md`](DEPLOY.md#via-la-pipeline-ci) pour le setup initial (AppRole
-`terraform-ci`, secrets GitHub) et le détail du flux.
-
-## Prochaines étapes
-
-- Consommation de `output "metallb_ip"` par l'installation MetalLB du cluster.
+Les étapes ci-dessus sont automatisées par
+[`provision-cluster.yml`](../.github/workflows/provision-cluster.yml) : le
+push du dossier sur `main` crée la structure Vault (étape 1), la saisie des
+secrets reste manuelle (étape 2), puis `action=create` en lancement manuel
+déploie le cluster (étape 3). Les contrôles des PR sont dans
+[`ci.yml`](../.github/workflows/ci.yml). Détail, setup initial (AppRole
+`terraform-ci`, secrets GitHub) et prérequis du runner :
+[`DEPLOY.md`](DEPLOY.md#via-la-pipeline-ci).
