@@ -1,3 +1,14 @@
+# L'inventaire était un fichier local (local_file) écrit sur le runner puis
+# committé. Il est retiré du state au prochain apply, sans toucher au
+# fichier : ce n'est plus qu'une sortie (ansible_inventory ci-dessous).
+removed {
+  from = local_file.ansible_inventory
+
+  lifecycle {
+    destroy = false
+  }
+}
+
 # Inventaire Ansible du cluster, en sortie plutôt qu'en fichier local : il se
 # relit depuis le state à tout moment (terraform output), sans commit.
 output "ansible_inventory" {
