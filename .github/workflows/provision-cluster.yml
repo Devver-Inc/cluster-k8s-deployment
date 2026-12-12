@@ -80,7 +80,7 @@ on:
   push:
     # main uniquement : detect compare Vault au contenu de la branche poussée —
     # un cluster présent dans Vault mais absent de cette branche est DÉTRUIT.
-    branches: [main, victor/pipeline-robuste] # TEST : branche à retirer avant le merge
+    branches: [main]
     paths:
       - "terraform/clusters/**"
       - "terraform/stack/**"
@@ -139,9 +139,6 @@ env:
   # (jobs en conteneur) : un state écrit par une version plus récente n'est
   # plus lisible par une plus ancienne.
   TF_VERSION: "1.15.9"
-  # TEST (à retirer avant le merge) : sur push, seuls ces clusters sont
-  # planifiés ou supprimés. Protège devver-dev pendant les tests sur la branche.
-  TEST_ONLY_CLUSTERS: "vrpipe-dev"
 
 jobs:
   # --- Détection (+ création structure Vault en amont) --------------------
@@ -331,13 +328,6 @@ jobs:
           change_output="$(env -u GITHUB_OUTPUT bash terraform/scripts/detect-cluster-change.sh "${{ github.event.before }}" "${{ github.sha }}")"
           orgs_delete="$(echo "${change_output}" | grep '^orgs_delete=' | cut -d= -f2-)"
           orgs_to_plan="$(echo "${change_output}" | grep '^orgs_to_plan=' | cut -d= -f2-)"
-          # TEST (à retirer avant le merge) : restreint aux clusters de test.
-          if [[ -n "${TEST_ONLY_CLUSTERS:-}" ]]; then
-            only="$(jq -cn --arg l "${TEST_ONLY_CLUSTERS}" '$l | split(" ")')"
-            orgs_delete="$(jq -c --argjson only "${only}" 'map(select(. as $o | $only | index($o)))' <<<"${orgs_delete}")"
-            orgs_to_plan="$(jq -c --argjson only "${only}" 'map(select(. as $o | $only | index($o)))' <<<"${orgs_to_plan}")"
-            echo "::warning::TEST_ONLY_CLUSTERS=${TEST_ONLY_CLUSTERS} : orgs_delete=${orgs_delete} orgs_to_plan=${orgs_to_plan}"
-          fi
 
           orgs_create="[]"
           orgs_add_worker="[]"
