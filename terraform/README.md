@@ -11,7 +11,7 @@ sur Backblaze B2 et secrets dans HashiCorp Vault.
 
 ```
 terraform/
-├── backend.hcl          # backend B2 commun (bucket, verrou use_lockfile) ; la clé est par cluster
+├── backend.hcl          # backend B2 commun (bucket) ; la clé est par cluster
 ├── network.tfvars       # plage IP commune + taille des sous-plages
 ├── login.sh             # à sourcer avant un init/plan local : VAULT_ADDR + credentials B2
 ├── stack/               # code Terraform COMMUN d'un cluster (providers, Vault, DNS, appel du module)

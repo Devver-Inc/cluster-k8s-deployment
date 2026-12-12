@@ -9,11 +9,11 @@ endpoints = {
   s3 = "https://s3.eu-central-003.backblazeb2.com"
 }
 
-# Verrou du state (Terraform >= 1.10) : un fichier <key>.tflock posé à côté
-# du state pendant un plan ou un apply. Deux runs sur le même cluster ne
-# peuvent plus écrire en même temps : le second échoue avec « Error
-# acquiring the state lock ».
-use_lockfile = true
+# PAS de verrou du state : B2 refuse les écritures conditionnelles dont
+# use_lockfile a besoin (testé le 2026-12-12 : PutObject If-None-Match →
+# 501 NotImplemented, donc TOUS les plans échoueraient). Les runs de la
+# pipeline sont mis en série par la concurrency du workflow ; ne jamais
+# lancer un apply en local pendant un run.
 
 skip_credentials_validation = true
 skip_region_validation      = true

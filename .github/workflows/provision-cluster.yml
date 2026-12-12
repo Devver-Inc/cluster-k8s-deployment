@@ -117,8 +117,8 @@ on:
         default: ""
 
 # Un seul run à la fois, push et lancements manuels confondus : deux runs ne
-# touchent jamais le même cluster en même temps (en plus du verrou du state,
-# use_lockfile dans terraform/backend.hcl). Un run lancé pendant un autre
+# touchent jamais le même cluster en même temps. C'est la seule protection :
+# B2 ne permet pas le verrou du state (voir terraform/backend.hcl). Un run lancé pendant un autre
 # attend la fin du premier. Limite de GitHub : un seul run EN ATTENTE par
 # groupe ; un troisième lancé entre-temps remplace le deuxième (annulé, à
 # relancer).
@@ -137,7 +137,7 @@ env:
   IMAGE_NAME: ghcr.io/${{ github.repository }}/ansible-runner
   # Même version que TERRAFORM_VERSION dans runner-images/ansible/Dockerfile
   # (jobs en conteneur) : un state écrit par une version plus récente n'est
-  # plus lisible par une plus ancienne. >= 1.10 pour use_lockfile.
+  # plus lisible par une plus ancienne.
   TF_VERSION: "1.15.9"
   # TEST (à retirer avant le merge) : sur push, seuls ces clusters sont
   # planifiés ou supprimés. Protège devver-dev pendant les tests sur la branche.

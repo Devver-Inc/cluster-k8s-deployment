@@ -58,7 +58,7 @@ Voir [`terraform/DEPLOY.md`](terraform/DEPLOY.md) et
 ├── terraform/
 │   ├── README.md            # documentation technique détaillée (le "pourquoi")
 │   ├── DEPLOY.md            # procédure pas-à-pas, manuelle ET pipeline (le "comment")
-│   ├── backend.hcl          # backend B2 commun (verrou du state)
+│   ├── backend.hcl          # backend B2 commun (clé du state par cluster)
 │   ├── network.tfvars       # plage IP commune
 │   ├── login.sh             # helper d'authentification Vault pour l'usage local
 │   ├── stack/                # code Terraform commun à tous les clusters

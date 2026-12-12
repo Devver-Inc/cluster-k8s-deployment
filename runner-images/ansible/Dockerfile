@@ -40,7 +40,7 @@ ARG KUBECTL_VERSION=v1.36.5
 ARG HELM_VERSION=v3.22.0
 # DOIT être égale à TF_VERSION de .github/workflows/provision-cluster.yml
 # (jobs Terraform à plat) : un state écrit par une version plus récente n'est
-# plus lisible par une plus ancienne. >= 1.10 pour le verrou use_lockfile.
+# plus lisible par une plus ancienne.
 ARG TERRAFORM_VERSION=1.15.9
 
 RUN apt-get update \

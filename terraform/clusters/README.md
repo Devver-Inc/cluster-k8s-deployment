@@ -87,5 +87,5 @@ terraform/scripts/cluster-tf.sh <cluster> inventory ansible/inventory-<cluster>.
 ```
 
 Un apply local se fait toujours sur un plan sauvegardé
-(`cluster-tf.sh <cluster> apply <plan>`), et le verrou du state empêche de
-le lancer pendant un run de la pipeline.
+(`cluster-tf.sh <cluster> apply <plan>`), et **jamais pendant un run de la
+pipeline** : B2 ne permet pas de verrouiller le state.

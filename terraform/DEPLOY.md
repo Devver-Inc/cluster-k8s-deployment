@@ -430,9 +430,10 @@ Terraform : ils échouent clairement si le cluster n'a jamais été créé.
   manuels confondus : un run lancé pendant un autre attend la fin du premier.
   GitHub ne garde qu'**un** run en attente : un troisième lancé entre-temps
   remplace le deuxième, qui est annulé (à relancer).
-- **Verrou du state** (`use_lockfile` dans `terraform/backend.hcl`) : même un
-  apply lancé en local pendant un run échoue avec « Error acquiring the state
-  lock » au lieu d'écrire en même temps.
+- **Pas de verrou du state** : B2 refuse les écritures conditionnelles dont
+  `use_lockfile` a besoin (501 NotImplemented). La file d'attente du workflow
+  est la seule protection : **ne jamais lancer un apply en local pendant un
+  run de la pipeline**.
 - **Tous les jobs travaillent sur le commit qui a déclenché le run**, jamais
   sur la tête de branche : un commit poussé pendant le run est pris par le
   run suivant, pas par celui-ci. La pipeline ne pousse plus rien elle-même
