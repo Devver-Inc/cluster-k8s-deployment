@@ -40,6 +40,8 @@ locals {
 
   master_os_datastore = var.master_os_datastore_id != "" ? var.master_os_datastore_id : var.datastore_id
   etcd_datastore      = var.etcd_disk_datastore_id != "" ? var.etcd_disk_datastore_id : local.master_os_datastore
+  # Vide = le provider garde le format existant / celui de Proxmox (raw sur ZFS).
+  disk_file_format = var.disk_file_format != "" ? var.disk_file_format : null
 
   # IP MetalLB = dernière IP de la sous-plage dérivée (jamais assignée à un noeud).
   metallb_ip      = "${var.network_base}.${local.subnet_end}"

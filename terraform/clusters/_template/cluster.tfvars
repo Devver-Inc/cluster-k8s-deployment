@@ -33,14 +33,15 @@ nfs_share  = "/volume1/NFS_K8S_REPLACE_ME"
 kubernetes_git_revision = "main"
 
 proxmox_node = "pve-01"
-# Stockage (bench du 2026-12-08, homelab/bench-storage/RECAP.md) : etcd est
-# très sensible à la latence de fsync, il a son propre disque sur le stockage
-# le plus rapide, comme le système du control plane ; workers et cloud-init
-# sur SSD-PVE-DATA.
-datastore_id           = "SSD-PVE-DATA"
-master_os_datastore_id = "M2-PVE-DATA" # système du control plane, avec etcd
+# Stockage (bench du 13/12/2026, homelab/bench-storage/EXPORT-CONVERSATION.md) :
+# tout sur le RAID 1 SSD du NAS, en qcow2. etcd garde son propre disque (sa
+# propre file IO) ; sous charge, il y attend au pire ~70 ms, contre plusieurs
+# secondes sur les SSD locaux (M2-PVE-DATA, SSD-PVE-DATA : à ne pas utiliser).
+datastore_id           = "nfs-pve-prod-ssd"
+master_os_datastore_id = "nfs-pve-prod-ssd"
 etcd_disk_size         = 10
-etcd_disk_datastore_id = "M2-PVE-DATA"
+etcd_disk_datastore_id = "nfs-pve-prod-ssd"
+disk_file_format       = "qcow2" # qcow2 sur NFS (raw sur un datastore ZFS)
 template_name          = "tpl-rocky10-cloudinit"
 
 # Ressources personnalisables indépendamment par org/environnement (valeurs par

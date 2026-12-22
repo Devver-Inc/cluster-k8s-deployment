@@ -82,6 +82,7 @@ module "cluster" {
   master_os_datastore_id = var.master_os_datastore_id
   etcd_disk_size         = var.etcd_disk_size
   etcd_disk_datastore_id = var.etcd_disk_datastore_id
+  disk_file_format       = var.disk_file_format
 
   worker_cpu_cores       = var.worker_cpu_cores
   worker_memory          = var.worker_memory

@@ -29,14 +29,16 @@ nfs_share  = "/volume1/NFS_K8S_DEVVER_DEV"
 kubernetes_git_revision = "main"
 
 proxmox_node = "pve-01"
-# Stockage (bench du 2026-12-08, homelab/bench-storage/RECAP.md) :
-#   - control plane (système + etcd sur scsi1, 10 Go) : M2-PVE-DATA, le disque
-#     le plus rapide en fsync ;
-#   - workers et cloud-init : SSD-PVE-DATA.
-datastore_id           = "SSD-PVE-DATA"
-master_os_datastore_id = "M2-PVE-DATA"
-etcd_disk_size         = 10
-etcd_disk_datastore_id = "M2-PVE-DATA"
+# Stockage : tout sur le RAID 1 SSD du NAS (nfs-pve-prod-ssd, qcow2), comme
+# le reste du homelab depuis la migration du 19-22/12/2026 (disques déplacés
+# à chaud ; homelab/bench-storage/EXPORT-CONVERSATION.md). Sous charge, etcd
+# y attend au pire ~70 ms, contre 13 à 17 s sur M2-PVE-DATA. SSD-PVE-DATA
+# n'est plus qu'un SSD seul (PBS) : rien de K8s dessus.
+datastore_id           = "nfs-pve-prod-ssd"
+master_os_datastore_id = "nfs-pve-prod-ssd"
+etcd_disk_size         = 10 # disque etcd à part (sa propre file IO), même datastore
+etcd_disk_datastore_id = "nfs-pve-prod-ssd"
+disk_file_format       = "qcow2" # format réel des disques sur le NAS
 template_name          = "tpl-rocky10-cloudinit"
 
 # Ressources personnalisables indépendamment par org/environnement (valeurs par

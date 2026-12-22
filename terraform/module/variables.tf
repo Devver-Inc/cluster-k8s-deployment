@@ -128,6 +128,17 @@ variable "etcd_disk_datastore_id" {
   default     = ""
 }
 
+variable "disk_file_format" {
+  description = "Format des disques des VMs (système, etcd, disque additionnel) : qcow2 sur un stockage NFS (nfs-pve-prod-ssd), raw sur ZFS. Vide = format choisi par le provider. Doit correspondre au format réel, sinon Terraform voit un écart."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = contains(["", "qcow2", "raw"], var.disk_file_format)
+    error_message = "disk_file_format : \"\", \"qcow2\" ou \"raw\"."
+  }
+}
+
 variable "worker_cpu_cores" {
   description = "Nombre de coeurs CPU pour les noeuds worker-only"
   type        = number
