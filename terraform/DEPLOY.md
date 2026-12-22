@@ -182,18 +182,30 @@ Ce qui reste à faire pour chaque cluster ne change pas :
 
 | Disque | Datastore | Variable |
 |---|---|---|
-| etcd (`scsi1` du control plane, 10 Go, monté sur `/var/lib/rancher/rke2/server/db`) | `M2-PVE-DATA` | `etcd_disk_size`, `etcd_disk_datastore_id` |
-| Système du control plane | `M2-PVE-DATA` | `master_os_datastore_id` (changer la valeur déplace le disque, sans recréer la VM) |
-| Workers, cloud-init | `SSD-PVE-DATA` | `datastore_id` |
+| etcd (`scsi1` du control plane, 10 Go, monté sur `/var/lib/rancher/rke2/server/db`) | `nfs-pve-prod-ssd` | `etcd_disk_size`, `etcd_disk_datastore_id` |
+| Système du control plane | `nfs-pve-prod-ssd` | `master_os_datastore_id` (changer la valeur déplace le disque, sans recréer la VM) |
+| Workers, cloud-init | `nfs-pve-prod-ssd` | `datastore_id` |
+| Format des disques | `qcow2` (NFS) ; `raw` sur un datastore ZFS | `disk_file_format` (doit être le format réel, sinon Terraform voit un écart) |
 | Volumes des applications | NAS (partage NFS du cluster) | `nfs_server`, `nfs_share` |
 
-Pourquoi : etcd est très sensible à la latence de `fsync`.
+`nfs-pve-prod-ssd` est le RAID 1 de 2 SSD du NAS (NFSv3, lien 2,5G vers
+pve-01). Depuis la migration du homelab (19-22/12/2026), toutes les VMs y sont,
+devver-dev compris. Les SSD locaux ne servent plus à K8s : `SSD-PVE-DATA` est
+un SSD seul (PBS), `M2-PVE-DATA` porte GNS3.
+
+Pourquoi : etcd est très sensible à la latence de `fsync`, surtout quand un
+voisin écrit beaucoup.
 - Tests de charge sur sg-vr-dev (2026-11) : etcd sur le même disque que les
-  pods sature et le control plane redémarre en boucle ; sur NFS, etcd est trop
-  lent sous charge (requêtes jusqu'à 20 s). Seul un disque etcd dédié a tenu.
-- Bench du 2026-12-08 (fio, test officiel etcd, critère p99 < 10 ms) :
-  `M2-PVE-DATA` 1,6 ms, `SSD-PVE-DATA` (mirror + TRIM) 1,8 ms. Le M.2 tient
-  mieux les écritures longues (132 Mo/s contre 14 Mo/s).
+  pods sature et le control plane redémarre en boucle. Un disque etcd dédié a
+  tenu ; il est gardé (sa propre file IO), même sur le NAS.
+- Bench du 2026-12-13 (fio, test officiel etcd, critère p99 < 10 ms), au repos :
+  SSD du NAS 0,34 ms, `M2-PVE-DATA` 2,9 ms, mirror local 2,1 ms. Pendant une
+  grosse écriture sur le même datastore, pire attente etcd : SSD du NAS 68 ms,
+  `M2-PVE-DATA` 17 s, mirror local 72 s (au-delà d'environ 1 s, etcd perd son
+  leader).
+- Risques acceptés : NAS éteint ou en mise à jour = VMs figées ; export NFS
+  `async` sans onduleur = dernières écritures perdues en cas de coupure (etcd
+  peut être corrompu : garder des snapshots etcd hors de la VM).
 
 Le playbook `ansible/playbooks/tasks/etcd-disk.yml` formate et monte le disque
 avant le démarrage de RKE2, ou y migre etcd sur un cluster en service (arrêt de

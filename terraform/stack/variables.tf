@@ -142,6 +142,12 @@ variable "etcd_disk_datastore_id" {
   default     = ""
 }
 
+variable "disk_file_format" {
+  description = "Format des disques : qcow2 sur NFS, raw sur ZFS, vide = choix du provider."
+  type        = string
+  default     = ""
+}
+
 variable "worker_cpu_cores" {
   type    = number
   default = 4

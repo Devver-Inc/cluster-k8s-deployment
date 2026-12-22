@@ -37,6 +37,7 @@ resource "proxmox_virtual_environment_vm" "mixed" {
     size         = var.master_disk_size
     discard      = "on"
     iothread     = true
+    file_format  = local.disk_file_format
   }
 
   # Disque dédié à etcd : etcd ne fait plus la queue derrière les écritures
@@ -50,6 +51,7 @@ resource "proxmox_virtual_environment_vm" "mixed" {
       size         = var.etcd_disk_size
       discard      = "on"
       iothread     = true
+      file_format  = local.disk_file_format
     }
   }
 
@@ -137,6 +139,7 @@ resource "proxmox_virtual_environment_vm" "worker_only" {
     size         = var.worker_disk_size
     discard      = "on"
     iothread     = true
+    file_format  = local.disk_file_format
   }
 
   dynamic "disk" {
@@ -147,6 +150,7 @@ resource "proxmox_virtual_environment_vm" "worker_only" {
       size         = var.worker_extra_disk_size
       discard      = "on"
       iothread     = true
+      file_format  = local.disk_file_format
     }
   }
 
