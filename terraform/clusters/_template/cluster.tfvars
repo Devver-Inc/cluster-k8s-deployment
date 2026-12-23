@@ -48,7 +48,7 @@ template_name          = "tpl-rocky10-cloudinit"
 # défaut dans module/variables.tf si omises ici).
 # Control plane réservé au système : petit.
 master_cpu_cores = 2
-master_memory    = 4096
+master_memory    = 6144 # 4 Go saturé (~80 %) depuis la supervision (12-2026)
 master_disk_size = 40
 
 # Workers : les applications (~11 GiB pour la stack devver).
