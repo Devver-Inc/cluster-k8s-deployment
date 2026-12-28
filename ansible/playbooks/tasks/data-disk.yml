@@ -1,0 +1,200 @@
+---
+# Disque applicatif des workers (scsi1, créé par Terraform quand
+# worker_extra_disk_size > 0), monté sur /var/lib/kubelet : les emptyDir des
+# pods (builds et caches des projets clients) y vivent. Le disque système ne
+# garde que l'OS, RKE2 et les images.
+#
+# - Nouveau nœud : formatage + montage, avant que 03-cluster-init.yml ne
+#   démarre rke2-agent.
+# - Worker en service : vidé (drain), rke2-agent arrêté, contenu copié, disque
+#   monté, worker remis en service. Un worker à la fois (serial: 1 dans
+#   02-dependencies.yml) ; les emptyDir des pods déplacés sont perdus.
+# - Idempotent : rien à faire si /var/lib/kubelet est déjà monté.
+#
+# Garde-fou : rke2-agent exige le montage (RequiresMountsFor). Sans le disque,
+# il ne démarre pas, au lieu d'écrire sur le disque système.
+
+- name: data-disk | Montage actuel de {{ kubelet_dir }}
+  ansible.builtin.command: findmnt -n -o SOURCE --mountpoint {{ kubelet_dir }}
+  register: _data_mnt
+  changed_when: false
+  failed_when: false
+
+- name: data-disk | Migration / premier montage
+  when: _data_mnt.rc != 0
+  block:
+    - name: data-disk | Rescanner le bus SCSI (disque ajouté à chaud)
+      ansible.builtin.shell: for h in /sys/class/scsi_host/host*/scan; do echo "- - -" > "$h"; done
+      changed_when: false
+
+    - name: data-disk | Attendre le disque {{ data_disk_device }}
+      ansible.builtin.wait_for:
+        path: "{{ data_disk_device }}"
+        timeout: 120
+
+    - name: data-disk | Système de fichiers XFS (ne reformate jamais un disque déjà formaté)
+      community.general.filesystem:
+        dev: "{{ data_disk_device }}"
+        fstype: xfs
+
+    - name: data-disk | Monter le disque en zone temporaire
+      ansible.posix.mount:
+        path: /mnt/data-disk
+        src: "{{ data_disk_device }}"
+        fstype: xfs
+        state: ephemeral
+
+    - name: data-disk | Le disque doit être vide (sécurité)
+      ansible.builtin.find:
+        paths: /mnt/data-disk
+        file_type: any
+      register: _data_target
+      failed_when: _data_target.matched > 0
+
+    - name: data-disk | État de rke2-agent avant intervention
+      ansible.builtin.command: systemctl is-active rke2-agent
+      register: _agent_state
+      changed_when: false
+      failed_when: false
+
+    - name: data-disk | Nom du nœud
+      ansible.builtin.command: hostname
+      register: _node_name
+      changed_when: false
+
+    - name: data-disk | Vider et arrêter un worker en service
+      when: _agent_state.stdout == 'active'
+      block:
+        # Les volumes NFS des applications sont démontés normalement par le
+        # drain, avant tout arrêt forcé des conteneurs.
+        - name: data-disk | Vider le worker (drain)
+          ansible.builtin.command: >-
+            {{ kubectl_cmd }} drain {{ _node_name.stdout }}
+            --ignore-daemonsets --delete-emptydir-data --force --timeout=300s
+          delegate_to: "{{ rke2_first_server }}"
+          changed_when: true
+
+        - name: data-disk | Aucun volume NFS d'application encore monté
+          ansible.builtin.shell: findmnt -rn -t nfs,nfs4 -o TARGET | grep '^{{ kubelet_dir }}/' || true
+          register: _nfs_left
+          until: _nfs_left.stdout == ''
+          retries: 24
+          delay: 5
+          changed_when: false
+
+        - name: data-disk | Arrêter rke2-agent
+          ansible.builtin.systemd:
+            name: rke2-agent
+            state: stopped
+
+        # systemctl stop laisse tourner les conteneurs des DaemonSets.
+        - name: data-disk | Arrêter les conteneurs restants (rke2-killall.sh)
+          ansible.builtin.shell: |
+            for s in /usr/bin/rke2-killall.sh /usr/local/bin/rke2-killall.sh; do
+              [ -x "$s" ] && exec "$s"
+            done
+            echo "rke2-killall.sh introuvable" >&2; exit 1
+          changed_when: true
+
+        - name: data-disk | Plus aucun montage sous {{ kubelet_dir }}
+          ansible.builtin.shell: findmnt -rn -o TARGET | grep '^{{ kubelet_dir }}/' || true
+          register: _mnt_left
+          until: _mnt_left.stdout == ''
+          retries: 6
+          delay: 5
+          changed_when: false
+
+    - name: data-disk | {{ kubelet_dir }} existe déjà ?
+      ansible.builtin.stat:
+        path: "{{ kubelet_dir }}"
+      register: _kubelet_dir
+
+    - name: data-disk | Copier {{ kubelet_dir }}, puis garder l'ancien (retour arrière)
+      ansible.builtin.shell: |
+        set -e
+        cp -a -x {{ kubelet_dir }}/. /mnt/data-disk/
+        mv {{ kubelet_dir }} {{ kubelet_dir }}.pre-data-disk
+      when: _kubelet_dir.stat.exists
+      changed_when: true
+
+    - name: data-disk | Démonter la zone temporaire
+      ansible.posix.mount:
+        path: /mnt/data-disk
+        state: unmounted
+
+    - name: data-disk | Point de montage
+      ansible.builtin.file:
+        path: "{{ kubelet_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: data-disk | UUID du disque
+      ansible.builtin.command: blkid -s UUID -o value {{ data_disk_device }}
+      register: _data_uuid
+      changed_when: false
+
+    - name: data-disk | Monter (fstab) sur {{ kubelet_dir }}
+      ansible.posix.mount:
+        path: "{{ kubelet_dir }}"
+        src: "UUID={{ _data_uuid.stdout }}"
+        fstype: xfs
+        opts: noatime,nofail
+        state: mounted
+
+    - name: data-disk | Droits et contexte SELinux
+      ansible.builtin.shell: |
+        chmod 0755 {{ kubelet_dir }}
+        if selinuxenabled 2>/dev/null; then restorecon -R {{ kubelet_dir }}; fi
+      changed_when: false
+
+- name: data-disk | Répertoire des drop-ins rke2-agent
+  ansible.builtin.file:
+    path: /etc/systemd/system/rke2-agent.service.d
+    state: directory
+    mode: "0755"
+
+- name: data-disk | rke2-agent exige le montage
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/rke2-agent.service.d/data-disk.conf
+    mode: "0644"
+    content: |
+      # Géré par Ansible (tasks/data-disk.yml) : sans le disque applicatif
+      # monté, rke2-agent ne démarre pas.
+      [Unit]
+      RequiresMountsFor={{ kubelet_dir }}
+  register: _data_dropin
+
+- name: data-disk | Recharger systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: _data_dropin.changed
+
+- name: data-disk | Remettre le worker en service
+  when: (_agent_state.stdout | default('')) == 'active'
+  block:
+    - name: data-disk | Démarrer rke2-agent
+      ansible.builtin.systemd:
+        name: rke2-agent
+        state: started
+
+    - name: data-disk | Attendre que le nœud soit prêt
+      ansible.builtin.command: "{{ kubectl_cmd }} wait --for=condition=Ready node/{{ _node_name.stdout }} --timeout=30s"
+      delegate_to: "{{ rke2_first_server }}"
+      register: _node_ready
+      until: _node_ready.rc == 0
+      retries: 10
+      delay: 10
+      changed_when: false
+
+    - name: data-disk | Accepter de nouveau des pods (uncordon)
+      ansible.builtin.command: "{{ kubectl_cmd }} uncordon {{ _node_name.stdout }}"
+      delegate_to: "{{ rke2_first_server }}"
+      changed_when: true
+
+    # Avant de vider le worker suivant. Non bloquant : une application déjà en
+    # panne ne doit pas laisser la migration au milieu.
+    - name: data-disk | Attendre le retour des applications
+      ansible.builtin.command: "{{ kubectl_cmd }} wait --for=condition=Available deployment --all -A --timeout=240s"
+      delegate_to: "{{ rke2_first_server }}"
+      changed_when: false
+      failed_when: false

@@ -164,7 +164,7 @@ variable "worker_disk_size" {
 }
 
 variable "worker_extra_disk_size" {
-  description = "Disque additionnel (Go) sur chaque worker. 0 = aucun (aucun playbook ne l'utilise)."
+  description = "Disque applicatif (Go) de chaque worker, monté sur /var/lib/kubelet. 0 = aucun."
   type        = number
   default     = 0
 }
