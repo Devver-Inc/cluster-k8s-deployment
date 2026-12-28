@@ -159,7 +159,7 @@ Un cluster = `node_count` control planes (etcd et API) et
 | | Défaut (template) | Pourquoi |
 |---|---|---|
 | Control planes | `node_count = 1`, 2 vCPU / 4 Go | Un seul hyperviseur : 3 membres etcd n'apportent aucune vraie HA et triplent les écritures etcd sur les mêmes SSD (bench du 2026-12-08, `homelab/bench-storage/RECAP.md`). `3` reste possible, `2` est refusé (quorum). |
-| Workers | `additional_workers_count = 2`, 4 vCPU / 8 Go | On en ajoute quand la charge monte (push : job `add-worker`). Plus tard, déborder sur un second hôte Proxmox. |
+| Workers | `additional_workers_count = 2`, 4 vCPU / 10 Go | On en ajoute quand la charge monte (push : job `add-worker`). Plus tard, déborder sur un second hôte Proxmox. |
 | Applications sur le control plane | non (`control_plane_schedulable = false`) | Taint `CriticalAddonsOnly=true:NoExecute` : seuls les composants système de RKE2 y tournent, les IO des pods ne gênent plus etcd. Il faut au moins un worker. |
 
 IP et VMID : les 3 premières IP de la sous-plage sont réservées aux control
