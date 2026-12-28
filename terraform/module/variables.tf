@@ -158,7 +158,7 @@ variable "worker_disk_size" {
 }
 
 variable "worker_extra_disk_size" {
-  description = "Taille (Go) d'un disque additionnel (scsi1) sur chaque worker. 0 = aucun (défaut) : aucun playbook ne l'utilise, les volumes des applications sont sur le NAS."
+  description = "Taille (Go) du disque applicatif (scsi1) de chaque worker, monté sur /var/lib/kubelet (emptyDir des pods) par ansible/playbooks/tasks/data-disk.yml. 0 = aucun."
   type        = number
   default     = 0
 }

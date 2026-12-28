@@ -50,4 +50,7 @@ master_disk_size = 40
 
 worker_cpu_cores = 4
 worker_memory    = 10240
-worker_disk_size = 40
+worker_disk_size = 40 # OS, RKE2 et images
+# Disque applicatif monté sur /var/lib/kubelet (emptyDir : builds et caches
+# des projets clients).
+worker_extra_disk_size = 100

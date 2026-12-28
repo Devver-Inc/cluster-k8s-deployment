@@ -73,6 +73,12 @@ rke2_first_server_ip: "{{ hostvars[rke2_first_server]['ansible_host'] }}"
 etcd_db_dir: /var/lib/rancher/rke2/server/db
 etcd_disk_device: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1
 
+# Disque applicatif des workers (tasks/data-disk.yml) : scsi1 aussi, mais sur
+# les workers.
+kubelet_dir: /var/lib/kubelet
+data_disk_device: /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi1
+kubectl_cmd: /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml
+
 # Secrets de l'org, lus une fois depuis Vault (KV v2) — utilisés comme
 # ansible_ssh_private_key_file / ansible_become_password. La clé privée est
 # écrite dans un fichier temporaire local le temps du run (jamais committée),

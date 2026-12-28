@@ -23,6 +23,7 @@ output "ansible_inventory" {
     metallb_ip        = local.metallb_ip
     cluster_vars = merge(var.cluster_vars, {
       etcd_disk                 = tostring(var.etcd_disk_size > 0)
+      data_disk                 = tostring(var.worker_extra_disk_size > 0)
       control_plane_schedulable = tostring(var.control_plane_schedulable)
     })
   })

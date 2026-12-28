@@ -54,8 +54,8 @@ master_disk_size = 40
 # Workers : les applications (~11 GiB pour la stack devver).
 worker_cpu_cores = 4
 worker_memory    = 10240
-worker_disk_size = 40
-# worker_extra_disk_size = 0 # disque additionnel, aucun playbook ne l'utilise
+worker_disk_size = 40 # OS, RKE2 et images
+worker_extra_disk_size = 100 # /var/lib/kubelet : emptyDir (builds et caches des projets clients)
 #
 # Cluster de test sans worker (control_plane_schedulable = true,
 # additional_workers_count = 0) : toute la stack sur le control plane, prévoir

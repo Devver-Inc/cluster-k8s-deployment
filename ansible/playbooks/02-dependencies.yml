@@ -83,3 +83,15 @@
     - name: Disque etcd
       ansible.builtin.include_tasks: tasks/etcd-disk.yml
       when: etcd_disk | default('false') | bool
+
+# Disque applicatif des workers (worker_extra_disk_size > 0 dans Terraform ->
+# data_disk dans l'inventaire). Un worker à la fois : il est vidé avant.
+- name: Disque applicatif des workers
+  hosts: agent
+  gather_facts: false
+  become: true
+  serial: 1
+  tasks:
+    - name: Disque applicatif
+      ansible.builtin.include_tasks: tasks/data-disk.yml
+      when: data_disk | default('false') | bool
