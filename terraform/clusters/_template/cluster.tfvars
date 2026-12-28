@@ -53,7 +53,7 @@ master_disk_size = 40
 
 # Workers : les applications (~11 GiB pour la stack devver).
 worker_cpu_cores = 4
-worker_memory    = 8192
+worker_memory    = 10240
 worker_disk_size = 40
 # worker_extra_disk_size = 0 # disque additionnel, aucun playbook ne l'utilise
 #

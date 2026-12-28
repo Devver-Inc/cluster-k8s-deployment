@@ -295,7 +295,7 @@
       ansible.builtin.shell: >-
         /var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml
         taint nodes -l node-role.kubernetes.io/control-plane=true
-        {{ rke2_cp_taint ~ ('-' if control_plane_schedulable | bool else ' --overwrite') }}
+        {{ rke2_cp_taint ~ ('-' if control_plane_schedulable | default(true) | bool else ' --overwrite') }}
       register: _cp_taint
       changed_when: "'tainted' in _cp_taint.stdout or 'untainted' in _cp_taint.stdout"
       failed_when: _cp_taint.rc != 0 and 'not found' not in _cp_taint.stderr

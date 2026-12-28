@@ -49,5 +49,5 @@ master_memory    = 6144 # 4 Go saturé (~80 %) depuis la supervision (12-2026)
 master_disk_size = 40
 
 worker_cpu_cores = 4
-worker_memory    = 8192
+worker_memory    = 10240
 worker_disk_size = 40
